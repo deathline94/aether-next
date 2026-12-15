@@ -96,13 +96,15 @@ function extractArchive(archivePath, extractDir) {
   mkdirSync(extractDir, { recursive: true });
   if (archivePath.endsWith('.zip')) {
     if (process.platform === 'win32') {
+      const escZip = archivePath.replace(/'/g, "''");
+      const escDst = extractDir.replace(/'/g, "''");
       execFileSync(
         'powershell.exe',
         [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
+          `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escZip}', '${escDst}')`,
         ],
         { stdio: 'inherit' },
       );
