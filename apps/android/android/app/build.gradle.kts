@@ -11,8 +11,8 @@ android {
         applicationId = "app.aethernext"
         minSdk = 29
         targetSdk = 36
-        versionCode = 75
-        versionName = "1.3.23"
+        versionCode = 76
+        versionName = "1.3.24"
     }
 
     // Per-ABI APKs + one fat universal (all engines inside).

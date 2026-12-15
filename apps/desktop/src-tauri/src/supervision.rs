@@ -2,7 +2,10 @@
 //! `AETHER_*` environment variables, watch stdout/stderr, manage Windows System
 //! Proxy + Job Object containment, and tear down cleanly.
 use crate::acl::restrict_directory_acl;
-use crate::engine::{engine_path, scrub_ambient_engine_env, write_aux_config_files};
+use crate::engine::{
+    engine_path, quarantine_legacy_encrypted_configs, scrub_ambient_engine_env,
+    write_aux_config_files,
+};
 use crate::error::CommandError;
 use crate::events::handle_engine_line;
 use crate::settings::{
@@ -499,6 +502,17 @@ pub(crate) fn connect_blocking(
         let dir = config_dir(&app)?;
         fs::create_dir_all(&dir).map_err(CommandError::from)?;
         restrict_directory_acl(&dir)?;
+        let migrated = quarantine_legacy_encrypted_configs(&dir)?;
+        if !migrated.is_empty() {
+            emit_log(
+                &app,
+                format!(
+                    "Migrated {} legacy encrypted core identity file(s) ({}) to *.legacy-encrypted.bak; official Aether core will register fresh identities automatically.",
+                    migrated.len(),
+                    migrated.join(", ")
+                ),
+            );
+        }
         write_aux_config_files(&dir, &settings)?;
 
         let canonical_exe = executable.canonicalize().unwrap_or(executable);

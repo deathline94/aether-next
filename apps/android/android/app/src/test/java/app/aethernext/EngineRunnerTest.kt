@@ -210,4 +210,52 @@ class EngineRunnerTest {
         val secondStart = runner.start(Settings())
         assertEquals("Aether is already running", secondStart)
     }
+
+    @Test
+    fun quarantineLegacyEncryptedConfigsMovesEncryptedTomlAndKeepsPlainFiles() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "quarantine_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val encrypted = "AETHERCFG2\n".toByteArray(Charsets.US_ASCII) + byteArrayOf(0x01, 0xFE.toByte(), 0xFF.toByte())
+            val targets = listOf(
+                "aether.toml",
+                "aether-secondary.toml",
+                "aether-masque.toml",
+                "aether-masque-secondary.toml",
+            )
+            targets.forEach { File(tempDir, it).writeBytes(encrypted) }
+            File(tempDir, "aether.toml.legacy-encrypted.bak").writeBytes("stale".toByteArray())
+
+            File(tempDir, "aether.lastconn.toml").writeText("[h2]\npeer = \"1.2.3.4:443\"\n")
+            File(tempDir, "settings.json").writeText("{\"protocol\":\"masque\"}")
+            File(tempDir, "keystore-wrapped.bin").writeBytes(byteArrayOf(0x00, 0xFE.toByte(), 0xFF.toByte()))
+
+            val migrated = EngineRunner.quarantineLegacyEncryptedConfigs(tempDir)
+            assertEquals(
+                listOf(
+                    "aether-masque-secondary.toml",
+                    "aether-masque.toml",
+                    "aether-secondary.toml",
+                    "aether.toml",
+                ),
+                migrated,
+            )
+            migrated.forEach { name ->
+                assertFalse("$name should be quarantined", File(tempDir, name).exists())
+                assertTrue(
+                    "backup content should match for $name",
+                    File(tempDir, "$name.legacy-encrypted.bak").readBytes().contentEquals(encrypted),
+                )
+            }
+
+            assertTrue(File(tempDir, "aether.lastconn.toml").isFile)
+            assertTrue(File(tempDir, "settings.json").isFile)
+            assertTrue(File(tempDir, "keystore-wrapped.bin").isFile)
+
+            File(tempDir, "aether.toml").writeText("device_id = \"fresh\"\n")
+            assertTrue(EngineRunner.quarantineLegacyEncryptedConfigs(tempDir).isEmpty())
+            assertTrue(File(tempDir, "aether.toml").isFile)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

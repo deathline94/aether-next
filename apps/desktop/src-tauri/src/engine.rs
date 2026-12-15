@@ -62,6 +62,39 @@ pub(crate) fn engine_path(app: &AppHandle, settings: &Settings) -> Result<PathBu
     Err("Official aether.exe not found. Run `npm run stage-engine` or configure Engine Binary Path in Settings.".into())
 }
 
+/// Quarantine legacy forked-core encrypted `aether*.toml` identity files
+/// (`AETHERCFG*` header or invalid UTF-8) before spawning the official core.
+pub(crate) fn quarantine_legacy_encrypted_configs(dir: &Path) -> Result<Vec<String>, CommandError> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut migrated = Vec::new();
+    for entry in fs::read_dir(dir).map_err(CommandError::from)? {
+        let entry = entry.map_err(CommandError::from)?;
+        if !entry.file_type().map_err(CommandError::from)?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if !lower.starts_with("aether") || !lower.ends_with(".toml") {
+            continue;
+        }
+        let path = entry.path();
+        let bytes = fs::read(&path).map_err(CommandError::from)?;
+        if !bytes.starts_with(b"AETHERCFG") && std::str::from_utf8(&bytes).is_ok() {
+            continue;
+        }
+        let backup = dir.join(format!("{name}.legacy-encrypted.bak"));
+        if backup.exists() {
+            fs::remove_file(&backup).map_err(CommandError::from)?;
+        }
+        fs::rename(&path, &backup).map_err(CommandError::from)?;
+        migrated.push(name);
+    }
+    migrated.sort();
+    Ok(migrated)
+}
+
 /// Write `routes.txt` and `tor-bridges.txt` inside `dir` when rules/bridges are set.
 pub fn write_aux_config_files(dir: &Path, settings: &Settings) -> Result<(), CommandError> {
     let block = settings.route_block.trim();
@@ -194,6 +227,17 @@ pub(crate) fn register_identities_blocking(
     let dir = config_dir(&app)?;
     fs::create_dir_all(&dir).map_err(CommandError::from)?;
     crate::acl::restrict_directory_acl(&dir)?;
+    let migrated = quarantine_legacy_encrypted_configs(&dir)?;
+    if !migrated.is_empty() {
+        emit_log(
+            &app,
+            format!(
+                "Migrated {} legacy encrypted core identity file(s) ({}) to *.legacy-encrypted.bak; official Aether core will register fresh identities automatically.",
+                migrated.len(),
+                migrated.join(", ")
+            ),
+        );
+    }
     write_aux_config_files(&dir, &resolved)?;
 
     let mut command = Command::new(&canonical);
@@ -277,5 +321,67 @@ pub(crate) fn register_identities_blocking(
             "register_failed",
             last_err.unwrap_or_else(|| format!("Registration exited with {status}")),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quarantine_legacy_encrypted_configs;
+    use std::fs;
+
+    #[test]
+    fn quarantine_moves_legacy_encrypted_toml_and_preserves_valid_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-quarantine-test-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let encrypted = b"AETHERCFG2\n\x01\xfe\xff";
+        for name in [
+            "aether.toml",
+            "aether-secondary.toml",
+            "aether-masque.toml",
+            "aether-masque-secondary.toml",
+        ] {
+            fs::write(dir.join(name), encrypted).unwrap();
+        }
+        // Pre-existing backup must be cleanly replaced rather than failing rename.
+        fs::write(dir.join("aether.toml.legacy-encrypted.bak"), b"stale").unwrap();
+
+        fs::write(dir.join("aether.lastconn.toml"), b"[h2]\npeer = \"1.2.3.4:443\"\n").unwrap();
+        fs::write(dir.join("settings.json"), b"{\"protocol\":\"masque\"}").unwrap();
+        fs::write(dir.join("config_key.dpapi"), b"DP01\x01\xff\x00").unwrap();
+
+        let migrated = quarantine_legacy_encrypted_configs(&dir).unwrap();
+        assert_eq!(
+            migrated,
+            vec![
+                "aether-masque-secondary.toml",
+                "aether-masque.toml",
+                "aether-secondary.toml",
+                "aether.toml",
+            ]
+        );
+        for name in &migrated {
+            assert!(!dir.join(name).exists(), "{name} should be moved");
+            assert_eq!(
+                fs::read(dir.join(format!("{name}.legacy-encrypted.bak"))).unwrap(),
+                encrypted
+            );
+        }
+
+        // Plain UTF-8 core files, settings.json, and non-toml binary files remain untouched.
+        assert!(dir.join("aether.lastconn.toml").is_file());
+        assert!(dir.join("settings.json").is_file());
+        assert!(dir.join("config_key.dpapi").is_file());
+
+        // Plain UTF-8 identity files created afterwards are not touched on re-run.
+        fs::write(dir.join("aether.toml"), b"device_id = \"abc\"\n").unwrap();
+        assert!(quarantine_legacy_encrypted_configs(&dir).unwrap().is_empty());
+        assert!(dir.join("aether.toml").is_file());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

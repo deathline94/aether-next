@@ -5,6 +5,8 @@ import android.util.Log
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -73,6 +75,14 @@ open class EngineRunner(
 
     open fun configureProcessEnvironment(settings: Settings, binary: File): Map<String, String> {
         val configDir = File(context.filesDir, "config").apply { mkdirs() }
+        val migrated = quarantineLegacyEncryptedConfigs(configDir)
+        if (migrated.isNotEmpty()) {
+            onLine(
+                "Migrated ${migrated.size} legacy encrypted core identity file(s) " +
+                    "(${migrated.joinToString(", ")}) to *.legacy-encrypted.bak; " +
+                    "official Aether core will register fresh identities automatically.",
+            )
+        }
         writeAuxFiles(configDir, settings)
         return engineEnv(
             settings = settings,
@@ -450,6 +460,50 @@ open class EngineRunner(
     companion object {
         private const val TAG = "EngineRunner"
         private const val MAX_LINE_CHARS = 65_536
+        private val LEGACY_CONFIG_MAGIC = "AETHERCFG".toByteArray(Charsets.US_ASCII)
+
+        internal fun isLegacyEncryptedConfig(bytes: ByteArray): Boolean {
+            if (bytes.size >= LEGACY_CONFIG_MAGIC.size &&
+                bytes.sliceArray(0 until LEGACY_CONFIG_MAGIC.size).contentEquals(LEGACY_CONFIG_MAGIC)
+            ) {
+                return true
+            }
+            return try {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                false
+            } catch (_: CharacterCodingException) {
+                true
+            }
+        }
+
+        internal fun quarantineLegacyEncryptedConfigs(configDir: File): List<String> {
+            val files = configDir.listFiles() ?: return emptyList()
+            val migrated = mutableListOf<String>()
+            for (file in files) {
+                if (!file.isFile) continue
+                val lower = file.name.lowercase()
+                if (!lower.startsWith("aether") || !lower.endsWith(".toml")) continue
+                val bytes = file.readBytes()
+                if (!isLegacyEncryptedConfig(bytes)) continue
+                val backup = File(configDir, "${file.name}.legacy-encrypted.bak")
+                if (backup.exists()) {
+                    backup.delete()
+                }
+                if (!file.renameTo(backup)) {
+                    backup.writeBytes(bytes)
+                    if (!file.delete() && file.exists()) {
+                        throw IllegalStateException(
+                            "Could not migrate legacy encrypted config ${file.name}",
+                        )
+                    }
+                }
+                migrated += file.name
+            }
+            return migrated.sorted()
+        }
 
         internal fun parseVersionOutput(raw: String): String? {
             val token = raw.trim().split(Regex("\\s+")).firstOrNull { part ->
