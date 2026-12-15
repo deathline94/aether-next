@@ -2,8 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ActivityTab } from "./ActivityTab";
-import { initialScanState } from "../types";
-import type { DisplayedScanState, LogEntry } from "../types";
+import type { LogEntry } from "../types";
 
 /**
  * jsdom has no layout: the real virtualiser measures a 0-height viewport and
@@ -35,8 +34,6 @@ vi.mock("@tanstack/react-virtual", () => ({
 
 afterEach(() => cleanup());
 
-const scanState: DisplayedScanState = { ...initialScanState, bestRtt: null };
-
 function entries(count: number): LogEntry[] {
   return Array.from({ length: count }, (_, i) => ({
     id: i,
@@ -67,7 +64,6 @@ function renderTab(visibleLogs: LogEntry[]) {
       setAutoScroll={vi.fn()}
       exportLogs={async () => true}
       clearLogs={vi.fn()}
-      scanState={scanState}
       status="connected"
     />,
   );
@@ -115,7 +111,6 @@ describe("ActivityTab console", () => {
         setAutoScroll={vi.fn()}
         exportLogs={async () => true}
         clearLogs={vi.fn()}
-        scanState={scanState}
         status="connected"
       />,
     );

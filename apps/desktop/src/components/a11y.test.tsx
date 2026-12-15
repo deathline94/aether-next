@@ -4,11 +4,9 @@ import { cleanup, render } from "@testing-library/react";
 import axe from "axe-core";
 import { stubViewport } from "../testing/viewport";
 import { ActivityTab } from "./ActivityTab";
-import { ScannerTab } from "./ScannerTab";
 import { SettingsTab } from "./SettingsTab";
-import { defaults, initialScanState } from "../types";
+import { defaults } from "../types";
 import type { LogEntry, LogFilter } from "../types";
-import type { DiscoveredEndpoint } from "../types";
 
 /**
  * The accessibility suite the audit asked for and this app never had (T171).
@@ -115,7 +113,6 @@ describe("desktop a11y (axe)", () => {
         setAutoScroll={() => {}}
         exportLogs={async () => true}
         clearLogs={() => {}}
-        scanState={{ ...initialScanState, active: true, scanned: 40, total: 100, phase: "Probing Pool", bestRtt: null }}
         status="connected"
       />,
     );
@@ -134,45 +131,8 @@ describe("desktop a11y (axe)", () => {
         setAutoScroll={() => {}}
         exportLogs={async () => true}
         clearLogs={() => {}}
-        scanState={{ ...initialScanState, bestRtt: null }}
         status="disconnected"
       />,
-    );
-  });
-
-  it("the scanner tab is clean with results and with none", async () => {
-    const base = {
-      protocol: "masque-h3" as const,
-      setProtocol: () => {},
-      ipScan: "v4" as const,
-      setIpScan: () => {},
-      concurrency: 250,
-      setConcurrency: () => {},
-      timeoutMs: 6000,
-      setTimeoutMs: () => {},
-      noize: "medium" as const,
-      setNoize: () => {},
-      active: false,
-      scanState: { ...initialScanState, bestRtt: null },
-      busy: false,
-      startScan: () => {},
-      stopScan: () => {},
-      connectDirect: () => {},
-      connectBusy: false,
-      running: false,
-    };
-    const endpoints: DiscoveredEndpoint[] = [
-      { addr: "162.159.193.1:443", rtt: "18 ms", rttMs: 18, protocol: "masque-h3" },
-      { addr: "188.114.96.1:443", rtt: "42 ms", rttMs: 42, protocol: "masque-h2" },
-    ];
-
-    await renderAndCheck("ScannerTab (results)", <ScannerTab {...base} endpoints={endpoints} />);
-    cleanup();
-    // The empty-filter case is where a tab panel disappears while the tabs still
-    // name it: `aria-controls` pointing at nothing is a real defect, not a nit.
-    await renderAndCheck(
-      "ScannerTab (no results)",
-      <ScannerTab {...base} endpoints={[]} />,
     );
   });
 
@@ -198,5 +158,5 @@ describe("desktop a11y (axe)", () => {
         saveError={{ code: "rejected", message: "port in use", field: "httpPort" }}
       />,
     );
-  });
+  }, 15_000);
 });

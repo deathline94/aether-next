@@ -3,7 +3,6 @@
 //! One type crosses every IPC boundary, so `code` is the only way a caller can
 //! branch on a failure without matching on prose. The serialised shape is
 //! `{code, message, field?}` (specs/015 contracts/ipc-contract.md, C-IPC-2).
-use crate::trust::BinaryTrustError;
 use serde::Serialize;
 
 /// Structured shell/IPC error.
@@ -104,24 +103,6 @@ impl From<ureq::Error> for CommandError {
     fn from(e: ureq::Error) -> Self {
         Self {
             code: "network",
-            message: e.to_string(),
-            field: None,
-        }
-    }
-}
-
-impl From<BinaryTrustError> for CommandError {
-    fn from(e: BinaryTrustError) -> Self {
-        let code = match e {
-            BinaryTrustError::Authenticode(_, _) => "authenticode",
-            BinaryTrustError::PublisherMismatch { .. } => "publisher_mismatch",
-            BinaryTrustError::HashMismatch { .. } => "hash_mismatch",
-            BinaryTrustError::MissingHash { .. } => "missing_hash",
-            BinaryTrustError::AnchorNotPublished { .. } => "anchor_not_published",
-            BinaryTrustError::Validation(_) => "validation",
-        };
-        Self {
-            code,
             message: e.to_string(),
             field: None,
         }

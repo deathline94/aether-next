@@ -106,7 +106,7 @@ class SettingsCorruptionTest {
         assertEquals("the migration's rewrite is exactly what deleted the file", raw, stored())
         assertFalse(
             "and the one-shot stays pending rather than recording itself applied over bytes it never read",
-            context.prefs.map.containsKey(SettingsStore.KEY_DEFAULTS_V102),
+            context.prefs.map.containsKey(SettingsStore.KEY_OFFICIAL_V25),
         )
     }
 
@@ -169,7 +169,7 @@ class SettingsCorruptionTest {
         store.load()
 
         try {
-            store.save(Settings(protocol = "wireguard"))
+            store.save(Settings(protocol = "wg"))
             fail("a save that quietly replaces the user's unreadable file is the bug")
         } catch (e: SettingRejected) {
             assertEquals("settings", e.field)
@@ -197,7 +197,7 @@ class SettingsCorruptionTest {
 
     @Test
     fun anExplicitResetAcceptsDefaultsAndKeepsTheRejectedBytes() {
-        val raw = """{"noizeJmin":5000,"protocol":"masque"}"""
+        val raw = """{"socksPort":80,"protocol":"masque"}"""
         context.prefs.map[SettingsStore.KEY_BLOB] = raw
         val store = SettingsStore(context)
         store.load()
@@ -208,8 +208,8 @@ class SettingsCorruptionTest {
         assertEquals("tun", defaults.routingMode)
         assertEquals("the bytes the user may still want back stay quarantined", raw, quarantined())
         assertFalse(store.hasUnresolvedCorruption())
-        store.save(Settings(protocol = "wireguard"))
-        assertEquals("wireguard", SettingsStore(context).load().protocol)
+        store.save(Settings(protocol = "wg"))
+        assertEquals("wg", SettingsStore(context).load().protocol)
         assertNull("the published report comes down with the reset", SettingsHealth.snapshot())
     }
 

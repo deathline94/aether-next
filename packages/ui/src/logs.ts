@@ -41,55 +41,16 @@ const IP_SOCKET = String.raw`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|\[?[0-9a-fA-F:]{
  * counting real ones. This is the fallback for text lines only - see `hitKeyOf`.
  */
 const PROSE_HIT = new RegExp(
-  `(?:candidate ok|race winner|selected edge|best:)\\s+<?(${IP_SOCKET})>?`,
+  `(?:candidate ok|ironclad verified|selected MASQUE gateway|selected WireGuard endpoint|using cloudflare edge|race winner|selected edge|best:)\\s+<?(${IP_SOCKET})>?`,
   "i",
 );
 
-/** Marker the engine's structured line carries; the JSON after it is the event. */
-const EVENT_MARKER = "AETHER_EVENT ";
-
-/**
- * The key a hit is deduplicated by: the address, as the engine spelled it.
- *
- * Deliberately the address alone and not `addr + protocol` like the Scanner's own
- * rows - this list is a log of *endpoints that answered*, and the prose lines the
- * engine writes carry no protocol to key on, so mixing granularities would let
- * one endpoint appear twice under two spellings of the same fact.
- */
 export function hitAddressKey(addr: string): string {
   return addr.trim().toLowerCase();
 }
 
-/** `AETHER_EVENT {"type":"scan_hit","addr":"1.1.1.1:443",...}` -> that address. */
-function eventHitAddress(message: string): string | null {
-  const at = message.indexOf(EVENT_MARKER);
-  if (at < 0) return null;
-  const body = message.slice(at + EVENT_MARKER.length).trim();
-  // The probe lines are emitted as one JSON object per line; anything that fails
-  // to parse is not an event and does not get to claim a hit.
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== "object" || parsed === null) return null;
-  const event = parsed as { type?: unknown; addr?: unknown };
-  if (event.type !== "scan_hit" && event.type !== "endpoint_selected") return null;
-  return typeof event.addr === "string" && event.addr.length > 0 ? event.addr : null;
-}
-
-/**
- * One place decides whether a log line *is* a hit, so the chip count and the list
- * under it are computed from the same answer and cannot disagree.
- *
- * Ordered by trust: the key the producer asserted, then the structured event
- * embedded in the line, then the narrow prose rule.
- */
 export function hitKeyOf(entry: Pick<LogLine, "message"> & Partial<Pick<LogLine, "hitKey">>): string | null {
   if (entry.hitKey) return hitAddressKey(entry.hitKey);
-  const addr = eventHitAddress(entry.message);
-  if (addr) return hitAddressKey(addr);
   const prose = PROSE_HIT.exec(entry.message);
   const candidate = prose?.[1];
   return candidate ? hitAddressKey(candidate) : null;

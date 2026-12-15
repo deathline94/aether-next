@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import App, { carrierProtocol } from "./App";
+import App from "./App";
 import { RUNTIME_STATUS_TAGS } from "@aether/ui";
 import { nordicHeroHeadline } from "@aether/ui/statusCopy";
-import type { Settings } from "./types";
+import { defaults, type Settings } from "./types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -41,33 +41,22 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 const fullSettings: Settings = {
-  protocol: "masque",
-  transport: "h2",
-  scanMode: "balanced",
-  ipVersion: "v4",
-  noize: "off",
-  noizeJc: 5,
-  noizeJmin: 50,
-  noizeJmax: 128,
-  noizeIntervalMs: 0,
+  ...defaults,
   routingMode: "system-proxy",
   socksPort: 1819,
   httpPort: 1820,
-  startMinimized: false,
-  launchAtLogin: false,
-  enginePath: "",
-  peer: "",
-  quicInitialFrag: false,
-  quicInitialFragSize: 96,
 };
 
 beforeEach(() => {
+  Element.prototype.scrollIntoView = () => {};
   cleanup();
   mounted.length = 0;
   vi.mocked(invoke).mockImplementation(async (command: string) => {
     if (command === "get_settings") return fullSettings;
     if (command === "app_info") return { version: "1.3.0" };
-    if (command === "is_admin") return false;
+    if (command === "get_core_info") {
+      return { version: "2.5.0", repo: "CluvexStudio/Aether", available: true };
+    }
     return null;
   });
   vi.mocked(listen).mockImplementation(((_event: string, handler: (e: { payload: unknown }) => void) => {
@@ -94,16 +83,16 @@ describe("App tab boundaries", () => {
     expect(labels).toContain("Connection tab");
     expect(labels.some((l) => l === "Activity tab" || l === "Settings tab")).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: /Scanner/ }));
-    await screen.findByText(/Cloudflare Edge Scanner/);
-    expect(mounted.at(-1)?.label).toBe("Scanner tab");
+    fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
+    await screen.findByRole("region", { name: "Engine log output" });
+    expect(mounted.at(-1)?.label).toBe("Activity tab");
     expect(Array.isArray(mounted.at(-1)?.resetKeys)).toBe(true);
   });
 
   it("gives the Settings boundary a retry that reloads from disk", async () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
-    await screen.findByText(/Probe Velocity Profile/);
+    await screen.findByText(/Protocol Parameters/);
     const settings = mounted.at(-1);
     expect(settings?.label).toBe("Settings tab");
     expect(settings?.hasRetry).toBe(true);
@@ -115,11 +104,11 @@ describe("App navigation shortcuts", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Connection" });
     fireEvent.keyDown(window, { key: "2" });
-    await screen.findByText(/Cloudflare Edge Scanner/);
+    await screen.findByRole("region", { name: "Engine log output" });
   });
 
   it("leaves modified number keys to the browser", async () => {
-    // Ctrl/Alt/Cmd+1..4 are browser/OS tab shortcuts; the handler only checked
+    // Ctrl/Alt/Cmd+1..3 are browser/OS tab shortcuts; the handler only checked
     // whether focus sat in an input, so they switched views underneath.
     render(<App />);
     await screen.findByRole("heading", { name: "Connection" });
@@ -131,25 +120,25 @@ describe("App navigation shortcuts", () => {
     ]) {
       fireEvent.keyDown(window, { key: "2", ...mods });
     }
-    expect(mounted.map((m) => m.label).filter((l) => l === "Scanner tab")).toHaveLength(0);
+    expect(mounted.map((m) => m.label).filter((l) => l === "Activity tab")).toHaveLength(0);
     await screen.findByRole("heading", { name: "Connection" });
   });
 
   it("ignores number keys typed into a field", async () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
-    await screen.findByText(/Probe Velocity Profile/);
-    const input = screen.getByRole("spinbutton", { name: /HTTP proxy port/i });
+    await screen.findByText(/Protocol Parameters/);
+    const input = screen.getByRole("spinbutton", { name: /^HTTP proxy port$/i });
     input.focus();
     fireEvent.keyDown(input, { key: "2" });
     expect(document.activeElement).toBe(input);
-    expect(screen.queryByText(/Cloudflare Edge Scanner/)).toBeNull();
-    await screen.findByText(/Probe Velocity Profile/);
+    expect(screen.queryByRole("region", { name: "Engine log output" })).toBeNull();
+    await screen.findByText(/Protocol Parameters/);
 
     // The same key with focus on the page body does switch.
     input.blur();
     fireEvent.keyDown(window, { key: "2" });
-    await screen.findByText(/Cloudflare Edge Scanner/);
+    await screen.findByRole("region", { name: "Engine log output" });
   });
 
   it("moves focus to the new view's heading when a shortcut changes the view", async () => {
@@ -164,7 +153,7 @@ describe("App navigation shortcuts", () => {
 
     fireEvent.keyDown(window, { key: "2" });
 
-    const heading = await screen.findByRole("heading", { name: "Scanner" });
+    const heading = await screen.findByRole("heading", { name: "Activity" });
     expect(document.activeElement).toBe(heading);
   });
 });
@@ -217,7 +206,7 @@ describe("App activity log retention", () => {
       if (command === "get_settings") return fullSettings;
       if (command === "diagnostics") return { peer: "198.51.100.7:443", location: "Frankfurt" };
       if (command === "app_info") return { version: "1.3.0" };
-      if (command === "is_admin") return false;
+      if (command === "get_core_info") return { version: "2.5.0", repo: "CluvexStudio/Aether", available: true };
       return null;
     });
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -239,19 +228,6 @@ describe("App activity log retention", () => {
     expect(copied).not.toContain("104.16.23.19");
     expect(copied).not.toContain("198.51.100.7");
     expect(copied).toContain("192.0.2.0:443");
-  });
-});
-
-describe("App scanner direct connect", () => {
-  it("reads the WireGuard label the way the phone does", () => {
-    // The engine labels rows "WG", "wg" or "WireGuard H3"; the desktop only knew
-    // the long spelling, so the same row connected as MASQUE here and WireGuard
-    // on Android.
-    expect(carrierProtocol("WG")).toBe("wireguard");
-    expect(carrierProtocol("wg")).toBe("wireguard");
-    expect(carrierProtocol("WireGuard H3")).toBe("wireguard");
-    expect(carrierProtocol("MASQUE H3")).toBe("masque");
-    expect(carrierProtocol("masque-h2")).toBe("masque");
   });
 });
 

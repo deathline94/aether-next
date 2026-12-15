@@ -30,7 +30,7 @@ import { invoke } from "@tauri-apps/api/core";
 afterEach(() => cleanup());
 
 type Mode = Settings["routingMode"];
-const MODES: Mode[] = ["tun", "system-proxy", "proxy-only"];
+const MODES: Mode[] = ["system-proxy", "proxy-only"];
 
 function renderTab(mode: Mode, runtime: Partial<RuntimeState> = {}, connected = true, running = true) {
   const props = {
@@ -49,7 +49,6 @@ function renderTab(mode: Mode, runtime: Partial<RuntimeState> = {}, connected = 
     running,
     settingsLocked: false,
     settingsLoaded: true,
-    admin: true,
     testResult: null,
     appVersion: "1.3.0",
     updateAvailable: null,
@@ -74,10 +73,10 @@ describe("the desktop renders the shared claim table", () => {
       );
       const liveBody = text(container.querySelector('.hero-subtitle[aria-live="polite"]'));
       if (mode === "proxy-only") {
-        expect(liveBody).toContain("127.0.0.1");
+        expect(liveBody).toContain("Local proxy ports open");
         expect(nordicHeroHeadline("connected", mode, PLATFORM.canSetSystemProxy)).toBe("Connected");
       } else {
-        expect(liveBody).toContain("Cloudflare Edge");
+        expect(liveBody).toContain("System Proxy");
         expect(nordicHeroHeadline("connected", mode, PLATFORM.canSetSystemProxy)).toBe("Protected");
       }
       expect(container.textContent ?? "").toContain(nordicRoutingSummary(mode, "desktop"));
@@ -109,7 +108,7 @@ describe("the desktop renders the shared claim table", () => {
     expect(text(stoppedBtn)).toBe("Connect");
     cleanup();
 
-    const up = renderTab("tun");
+    const up = renderTab("system-proxy");
     const upBtn = up.container.querySelector(".primary-cta");
     expect(upBtn?.getAttribute("aria-label")).toBe(powerControlLabel(true));
     expect(text(upBtn)).toBe("Disconnect");
@@ -141,7 +140,6 @@ describe("the update banner's opener", () => {
         running
         settingsLocked
         settingsLoaded
-        admin
         testResult={null}
         appVersion="1.3.0"
         updateAvailable={{ version: "v9.9.9", url }}
@@ -182,7 +180,6 @@ describe("the update banner's opener", () => {
         running
         settingsLocked
         settingsLoaded
-        admin
         testResult={null}
         appVersion="1.3.16"
         updateInfo={{

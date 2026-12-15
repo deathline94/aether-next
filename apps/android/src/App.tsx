@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, KeyRound, Search, Settings as SettingsIcon } from "lucide-react";
+import { Activity, AlertTriangle, KeyRound, Settings as SettingsIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOnline, useTheme } from "@aether/ui";
 import { shouldClearLogs } from "@aether/ui/logs";
@@ -10,12 +10,10 @@ import { invoke } from "./bridge";
 import { ActivityTab } from "./components/ActivityTab";
 import { ConnectionTab } from "./components/ConnectionTab";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { ScannerTab } from "./components/ScannerTab";
 import { SettingsTab } from "./components/SettingsTab";
 import { redactExport, useLogs } from "./hooks/useLogs";
 import { useRuntime } from "./hooks/useRuntime";
-import { useScanner } from "./hooks/useScanner";
-import type { DiscoveredEndpoint, LogFilter, RuntimeState, Settings, View } from "./types";
+import type { LogFilter, RuntimeState, Settings, View } from "./types";
 
 function tabResetKeys(view: View, runtime: RuntimeState, settings: Settings, logFilter: LogFilter) {
   switch (view) {
@@ -24,12 +22,11 @@ function tabResetKeys(view: View, runtime: RuntimeState, settings: Settings, log
         runtime.status,
         runtime.detail,
         runtime.endpoint,
+        runtime.exitInfo,
         settings.protocol,
         settings.transport,
         settings.routingMode,
       ];
-    case "scanner":
-      return [settings.protocol, runtime.status];
     case "settings":
       return [
         settings.protocol,
@@ -44,17 +41,8 @@ function tabResetKeys(view: View, runtime: RuntimeState, settings: Settings, log
   }
 }
 
-export function directTarget(label: string): Pick<Settings, "protocol" | "transport"> {
-  const proto = label.toLowerCase();
-  return {
-    protocol: proto.includes("wireguard") || proto.includes("wg") ? "wireguard" : "masque",
-    transport: proto.includes("h3") ? "h3" : "h2",
-  };
-}
-
 const navigation: { id: View; label: string; icon: typeof KeyRound }[] = [
   { id: "home", label: "Connection", icon: KeyRound },
-  { id: "scanner", label: "Scanner", icon: Search },
   { id: "logs", label: "Activity", icon: Activity },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ];
@@ -88,11 +76,14 @@ function App() {
     stats,
     busy,
     testBusy,
+    registerBusy,
     saved,
     saveError,
     admin,
     testResult,
     appVersion,
+    coreVersion,
+    coreAvailable,
     updateInfo,
     updateProgress,
     updateChecking,
@@ -100,6 +91,11 @@ function App() {
     checkForUpdates,
     installUpdate,
     dismissUpdate,
+    coreUpdateInfo,
+    coreUpdateChecking,
+    coreUpdateError,
+    checkCoreUpdates,
+    dismissCoreUpdate,
     settingsCorrupt,
     settingsCorruptionNotice,
     resetSettings,
@@ -113,33 +109,10 @@ function App() {
     retrySettings,
     patchSettings,
     toggleConnection,
-    connectToPeer,
+    registerIdentities,
     runTest,
     dismissError,
   } = useRuntime(appendLog);
-
-  const scanner = useScanner(appendLog, running, clearLogs);
-
-  const connectDirect = useCallback(
-    async (item: DiscoveredEndpoint) => {
-      const { protocol, transport } = directTarget(item.protocol);
-      if (busy) {
-        appendLog({ level: "warn", message: "A connect or scan stop is already in flight; wait for it to settle." });
-        return;
-      }
-      if (!settingsLoaded) {
-        appendLog({ level: "warn", message: "Settings are still loading; try direct connect again in a moment." });
-        return;
-      }
-      appendLog({ level: "info", message: `Direct connecting to gateway: ${item.addr} (${item.protocol})` });
-      if (scanner.active || scanner.busy) {
-        await scanner.stopScan();
-      }
-      void connectToPeer(item.addr, protocol, transport);
-      setView("home");
-    },
-    [busy, settingsLoaded, connectToPeer, appendLog, scanner],
-  );
 
   const prevStatusRef = useRef(runtime.status);
   useEffect(() => {
@@ -150,8 +123,21 @@ function App() {
 
   const exportLogs = useCallback(async (): Promise<boolean> => {
     if (logs.length === 0) return false;
+    let engineDiag = "";
+    try {
+      const diag = await invoke<{ summary?: string }>("diagnostics");
+      engineDiag = typeof diag?.summary === "string" ? diag.summary : JSON.stringify(diag ?? "");
+    } catch {
+      engineDiag = "(diagnostics unavailable)";
+    }
+    const headerLines = [
+      `Aether Next ${appVersion} (Core ${coreVersion ?? "unknown"}) — Diagnostics`,
+      `Status: ${runtime.status}${runtime.endpoint ? ` (${runtime.endpoint})` : ""}${runtime.exitInfo ? ` | Exit: ${runtime.exitInfo}` : ""}`,
+      `Protocol: ${settings.protocol}/${settings.transport} | Routing: ${settings.routingMode}`,
+    ];
+    const logLines = logs.map((l) => `${new Date(l.ts).toISOString()}\t${l.level}\t${l.message}`);
     const text = redactExport(
-      logs.map((l) => `${new Date(l.ts).toISOString()}\t${l.level}\t${l.message}`).join("\n"),
+      [...headerLines, ...(engineDiag ? [engineDiag] : []), "--- Log ---", ...logLines].join("\n"),
     );
     if (navigator.clipboard && window.isSecureContext) {
       try {
@@ -180,7 +166,7 @@ function App() {
     }
     appendLog({ level: "warn", message: "Clipboard copy failed" });
     return false;
-  }, [logs, appendLog]);
+  }, [logs, appVersion, coreVersion, runtime, settings, appendLog]);
 
   const handleRetrySettings = useCallback(() => void retrySettings(), [retrySettings]);
   const handleResetSettings = useCallback(() => void resetSettings(), [resetSettings]);
@@ -237,43 +223,21 @@ function App() {
               online={online}
               testResult={testResult}
               appVersion={appVersion}
+              coreVersion={coreVersion}
+              coreAvailable={coreAvailable}
               isDark={isDark}
               onToggleTheme={toggleTheme}
               updateInfo={updateInfo}
               updateProgress={updateProgress}
               installUpdate={installUpdate}
               dismissUpdate={dismissUpdate}
+              coreUpdateInfo={coreUpdateInfo}
+              dismissCoreUpdate={dismissCoreUpdate}
               toggleConnection={toggleConnection}
               patchSettings={patchSettings}
               runTest={runTest}
               dismissError={dismissError}
               appendLog={appendLog}
-            />
-          </ErrorBoundary>
-        )}
-
-        {view === "scanner" && (
-          <ErrorBoundary label="Scanner tab" resetKeys={tabResetKeys("scanner", runtime, settings, logFilter)}>
-            <ScannerTab
-              protocol={scanner.protocol}
-              setProtocol={scanner.setProtocol}
-              ipScan={scanner.ipScan}
-              setIpScan={scanner.setIpScan}
-              concurrency={scanner.concurrency}
-              setConcurrency={scanner.setConcurrency}
-              timeoutMs={scanner.timeoutMs}
-              setTimeoutMs={scanner.setTimeoutMs}
-              noize={scanner.noize}
-              setNoize={scanner.setNoize}
-              endpoints={scanner.endpoints}
-              active={scanner.active}
-              scanState={scanner.scanState}
-              busy={scanner.busy}
-              running={running}
-              startScan={scanner.startScan}
-              stopScan={scanner.stopScan}
-              connectDirect={connectDirect}
-              connectBusy={busy}
             />
           </ErrorBoundary>
         )}
@@ -291,7 +255,6 @@ function App() {
               setAutoScroll={setAutoScroll}
               exportLogs={exportLogs}
               clearLogs={clearLogs}
-              scanState={scanner.scanState}
               status={runtime.status}
             />
           </ErrorBoundary>
@@ -313,6 +276,7 @@ function App() {
               saveError={saveError}
               admin={admin}
               appVersion={appVersion}
+              coreVersion={coreVersion}
               isDark={isDark}
               onToggleTheme={toggleTheme}
               updateInfo={updateInfo}
@@ -321,6 +285,12 @@ function App() {
               updateCheckError={updateCheckError}
               onCheckUpdates={checkForUpdates}
               onInstallUpdate={installUpdate}
+              coreUpdateInfo={coreUpdateInfo}
+              coreUpdateChecking={coreUpdateChecking}
+              coreUpdateError={coreUpdateError}
+              onCheckCoreUpdates={checkCoreUpdates}
+              registerBusy={registerBusy}
+              onRegisterIdentities={registerIdentities}
               patchSettings={patchSettings}
               corrupt={corruptProp}
             />

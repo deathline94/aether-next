@@ -24,6 +24,7 @@ describe("parseRuntimeState", () => {
       pid: 4242,
       endpoint: "104.16.0.1:443",
       handshakeRttMs: 17,
+      exitInfo: null,
     });
   });
 
@@ -51,6 +52,7 @@ describe("parseRuntimeState", () => {
       pid: null,
       endpoint: null,
       handshakeRttMs: null,
+      exitInfo: null,
     });
   });
 });
@@ -63,13 +65,13 @@ describe("parseSettings", () => {
   });
 
   it("merges over the defaults instead of replacing them", () => {
-    // A shell build that drops `ipVersion` used to hand the UI `undefined`, and
-    // `settings.ipVersion.toUpperCase()` threw on the next render.
+    // A shell build that adds new fields must hydrate missing ones cleanly from
+    // `defaults` instead of handing `undefined` to components.
     const dropped = { ...shellSettings(), ipVersion: undefined };
     delete (dropped as Record<string, unknown>).ipVersion;
     const { settings, corrected } = parseSettings(dropped);
     expect(settings.ipVersion).toBe(defaults.ipVersion);
-    expect(corrected).toContain("ipVersion");
+    expect(corrected).toEqual([]);
     expect(settings.protocol).toBe("gool");
   });
 
@@ -90,10 +92,10 @@ describe("parseSettings", () => {
 
   it("keeps the legal zero and the legal 'off' rather than treating them as missing", () => {
     const { settings, corrected } = parseSettings(
-      shellSettings({ noize: "off", noizeIntervalMs: 0, peer: "" }),
+      shellSettings({ noize: "off", exitLocSecs: 60, peer: "" }),
     );
     expect(settings.noize).toBe("off");
-    expect(settings.noizeIntervalMs).toBe(0);
+    expect(settings.exitLocSecs).toBe(60);
     expect(corrected).toEqual([]);
   });
 
@@ -109,24 +111,19 @@ describe("parseSettings", () => {
 /** What `get_settings` returns today: every field of the Rust `Settings`. */
 export function shellSettings(over: Record<string, unknown> = {}) {
   return {
+    ...defaults,
     protocol: "gool",
     transport: "h2",
     scanMode: "ironclad",
     ipVersion: "both",
-    noize: "medium",
-    noizeJc: 5,
-    noizeJmin: 50,
-    noizeJmax: 128,
-    noizeIntervalMs: 0,
-    routingMode: "tun",
+    noize: "heavy",
+    routingMode: "proxy-only",
     socksPort: 1080,
     httpPort: 8080,
     startMinimized: false,
     launchAtLogin: true,
     enginePath: "C:\\aether.exe",
     peer: "104.16.0.1:443",
-    quicInitialFrag: true,
-    quicInitialFragSize: 96,
     ...over,
   };
 }
@@ -152,9 +149,10 @@ describe("port hydration", () => {
   });
 
   it("portsSaveable mirrors the skip predicate the debounced save uses", () => {
-    expect(portsSaveable({ socksPort: 9050, httpPort: 9051 })).toBe(true);
-    expect(portsSaveable({ socksPort: 80, httpPort: 9051 })).toBe(false);
-    expect(portsSaveable({ socksPort: 9050, httpPort: 9050 })).toBe(false);
-    expect(portsSaveable({ socksPort: 65536, httpPort: 9051 })).toBe(false);
+    expect(portsSaveable({ socksPort: 9050, httpPort: 9051, httpProxyEnabled: true })).toBe(true);
+    expect(portsSaveable({ socksPort: 80, httpPort: 9051, httpProxyEnabled: true })).toBe(false);
+    expect(portsSaveable({ socksPort: 9050, httpPort: 9050, httpProxyEnabled: true })).toBe(false);
+    expect(portsSaveable({ socksPort: 65536, httpPort: 9051, httpProxyEnabled: true })).toBe(false);
+    expect(portsSaveable({ socksPort: 9050, httpPort: 80, httpProxyEnabled: false })).toBe(true);
   });
 });

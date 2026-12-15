@@ -133,7 +133,7 @@ describe("the corrupt-settings notice inside the panel", () => {
         corrupt={corruptProp()}
       />,
     );
-    expect(screen.getByText("TUNNEL OPERATIONAL — CONFIGURATION LOCKED")).toBeTruthy();
+    expect(screen.getByText(/Loading configuration/i)).toBeTruthy();
     expect(corruptBanner()).toBeTruthy();
     // The dock still cannot claim a synchronisation it never started. Read off the dock
     // itself: the lock banner is a live region too, and it says something else.

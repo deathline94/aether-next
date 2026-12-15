@@ -8,10 +8,10 @@ import android.content.SharedPreferences
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
@@ -25,7 +25,6 @@ class FakeSessionContext(private val baseDir: File) : ContextWrapper(null) {
     private val prefs = FakeSharedPreferences()
 
     override fun getApplicationContext(): Context = this
-
     override fun getFilesDir(): File = File(baseDir, "files").apply { mkdirs() }
     override fun getCacheDir(): File = File(baseDir, "cache").apply { mkdirs() }
     override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
@@ -44,8 +43,6 @@ class FakeSessionContext(private val baseDir: File) : ContextWrapper(null) {
     }
 
     override fun startService(service: Intent?): ComponentName? {
-        // What a backgrounded app gets back from `startService` on API 26+; this is
-        // the call `stopVpnService()` used to swallow.
         if (throwOnStartService) {
             throw IllegalStateException("Not allowed to start service Intent: app is in background")
         }
@@ -55,9 +52,7 @@ class FakeSessionContext(private val baseDir: File) : ContextWrapper(null) {
 }
 
 /**
- * Session orchestration, driven through the engine's own stdout: the callbacks the
- * runner hands the line reader are the same ones the real `ProcessBuilder` child
- * feeds, so these exercise the production parsing path and not a mock of it.
+ * Session orchestration driven through official `CluvexStudio/Aether` stdout/stderr lines.
  */
 class SessionControllerTest {
 
@@ -69,17 +64,8 @@ class SessionControllerTest {
         val emitted: MutableList<Pair<String, JSONObject>>,
         val feed: (String) -> Unit,
     ) {
-        fun logs(): List<String> = emitted
-            .filter { it.first == "session://log" }
-            .map { it.second.optString("message") }
-
-        fun levels(): List<String> = emitted
-            .filter { it.first == "session://log" }
-            .map { it.second.optString("level") }
-
-        fun scanEvents(): List<JSONObject> = emitted.filter { it.first == "scan://event" }.map { it.second }
-
         fun states(): List<JSONObject> = emitted.filter { it.first == "session://state" }.map { it.second }
+        fun stats(): List<JSONObject> = emitted.filter { it.first == "session://stats" }.map { it.second }
     }
 
     private fun harness(routingMode: String = "proxy-only", protocol: String = "masque"): Harness {
@@ -104,87 +90,57 @@ class SessionControllerTest {
         return Harness(fakeContext, controller, emitted, { feedLine(it) })
     }
 
-    /**
-     * A feed that is guaranteed to reach every sink exactly once.
-     *
-     * Not a lifecycle event: a second `connected` while already connected publishes
-     * nothing, and log lines are batched, so either would make a fan-out test fail
-     * for a reason that has nothing to do with the registry it claims to check. An
-     * endpoint choice publishes unconditionally.
-     */
-    private val probeEvent =
-        """AETHER_EVENT {"type":"endpoint_selected","addr":"162.159.198.1:443","protocol":"MASQUE H3"}"""
+    private val probeLine = "[+] selected MASQUE gateway 162.159.198.1:443 (rtt 42ms)"
 
-    /** Scan events are the ungated channel; see [probeEvent]. */
     private fun delivered(sink: List<Pair<String, JSONObject>>): Int =
-        sink.count { it.first == "scan://event" }
+        sink.count { it.first == "session://state" }
 
     @Before
     fun resetSharedTunnelState() {
-        // VpnTunnel is process-wide state owned by the service; tests must not
-        // inherit it from whichever method ran first.
         VpnTunnel.established(false, -1)
     }
 
-    // ─── T110 / T129: structured events, fail-closed default ───────────────────
-
-    // ─── T213: the owner-keyed emitter registry, asserted ───────────────────
-
     @Test
     fun aSecondActivityKeepsReceivingEventsAfterTheFirstOneDies() {
-        // The controller is a process singleton and the registry is keyed by owner,
-        // which is what stops a task swipe on activity A from silencing the session
-        // that B is still showing. Until this test, nothing proved the property —
-        // the code could regress to a single reassigned slot and every other test
-        // would stay green, because each harness only ever attaches one sink.
         val h = harness()
         val a = mutableListOf<Pair<String, JSONObject>>()
         val b = mutableListOf<Pair<String, JSONObject>>()
         h.controller.attachUi("activity-A") { event, payload -> a.add(event to payload) }
         h.controller.attachUi("activity-B") { event, payload -> b.add(event to payload) }
 
-        h.feed(probeEvent)
-        assertEquals("A was attached and must receive the event", 1, delivered(a))
-        assertEquals("B was attached too, not instead", 1, delivered(b))
+        h.feed(probeLine)
+        assertEquals(1, delivered(a))
+        assertEquals(1, delivered(b))
 
         val seenByA = delivered(a)
         val seenByB = delivered(b)
-        assertFalse(
-            "one sink left is not a headless session, so it must not be torn down",
-            h.controller.detachUi("activity-A"),
-        )
+        assertFalse(h.controller.detachUi("activity-A"))
         assertTrue(h.controller.hasUi())
 
-        h.feed(probeEvent)
-        assertEquals("A is detached: it may not be called again", seenByA, delivered(a))
-        assertEquals("B must keep receiving after A's destroy", seenByB + 1, delivered(b))
+        h.feed("[+] masque exit: 104.28.1.1 (DE)")
+        assertEquals(seenByA, delivered(a))
+        assertEquals(seenByB + 1, delivered(b))
 
-        assertTrue(
-            "the last sink leaving is the caller's cue to shut a headless tunnel down",
-            h.controller.detachUi("activity-B"),
-        )
+        assertTrue(h.controller.detachUi("activity-B"))
         assertFalse(h.controller.hasUi())
     }
 
     @Test
     fun attachingTheSameOwnerTwiceReplacesItsSinkInsteadOfStackingIt() {
-        // `onResume` re-attaches after `onStop` did not detach. If the registry
-        // stacked, one event would be delivered to two WebViews — the leak this
-        // whole change replaced is a stale sink, not a missing one.
         val h = harness()
         val first = mutableListOf<Pair<String, JSONObject>>()
         val second = mutableListOf<Pair<String, JSONObject>>()
         h.controller.attachUi("activity-A") { event, payload -> first.add(event to payload) }
         h.controller.attachUi("activity-A") { event, payload -> second.add(event to payload) }
 
-        h.feed(probeEvent)
+        h.feed(probeLine)
         assertEquals(0, delivered(first))
         assertEquals(1, delivered(second))
         assertTrue(h.controller.detachUi("activity-A"))
     }
 
     @Test
-    fun defaultStateIsDisconnectedNotInferred() {
+    fun defaultStateIsDisconnected() {
         val tempDir = File(System.getProperty("java.io.tmpdir"), "session_default_${System.nanoTime()}").apply { mkdirs() }
         val controller = SessionController(
             context = FakeSessionContext(tempDir),
@@ -193,158 +149,91 @@ class SessionControllerTest {
                 TestableEngineRunner(FakeSessionContext(tempDir), fakeBinary, onLine, onExit, FakeProcessLauncher())
             },
         )
-        val state = controller.getState()
-        assertEquals("a session that has heard nothing is disconnected", "disconnected", state.status)
+        assertEquals("disconnected", controller.getState().status)
         tempDir.deleteRecursively()
     }
 
     @Test
-    fun aStreamContainingOnlyConnectedReachesConnected() {
+    fun unrecognisedProseDoesNotMoveStateToConnected() {
         val h = harness(routingMode = "proxy-only")
+        h.feed("[*] probing gateways")
+        h.feed("quic handshake established")
         assertEquals("connecting", h.controller.getState().status)
+    }
 
-        h.feed("""AETHER_EVENT {"type":"connected","detail":"proxy up"}""")
+    @Test
+    fun socksAndTunnelValidationTogetherReachConnected() {
+        val h = harness(routingMode = "proxy-only", protocol = "masque")
 
+        h.feed("[+] socks5 server listening on 127.0.0.1:1819")
+        assertEquals("MASQUE must wait for tunnel validation", "connecting", h.controller.getState().status)
+
+        h.feed("[+] masque tunnel validated")
         val state = h.controller.getState()
-        assertEquals("the engine's own connected event must be believed", "connected", state.status)
-        assertTrue(
-            "the last published state must reach the webview",
-            h.states().last().optString("status") == "connected",
-        )
+        assertEquals("connected", state.status)
+        assertEquals("connected", h.states().last().optString("status"))
     }
 
     @Test
-    fun logProseSayingHandshakeSuccessfulDoesNotReachConnected() {
-        val h = harness(routingMode = "proxy-only")
-
-        // The string the deleted guard substring-matched, and the neighbouring prose
-        // it also matched. None of them may move the state machine.
-        h.feed("[+] handshake successful")
-        h.feed("[tun] bridge active (kernel TCP / WinTUN high-throughput path)")
-        h.feed("quic handshake established; alpn=h3")
-        h.feed("[+] connect-ip status: 200")
-
-        val state = h.controller.getState()
-        assertEquals("prose is not a contract: state must not be inferred from it", "connecting", state.status)
-        assertEquals(
-            "none of those lines is an event, so none is a malformed one either",
-            0,
-            h.controller.malformedEventCount(),
-        )
-    }
-
-    @Test
-    fun proxyReadyEventAdvancesTheLocalListenersButNotTheTunnel() {
-        val h = harness(routingMode = "proxy-only", protocol = "masque-h3")
-
-        h.feed("""AETHER_EVENT {"type":"proxy_ready","socks":"127.0.0.1:1819","http":"127.0.0.1:1820"}""")
-
-        assertEquals(
-            "a MASQUE transport is not up until its tunnel reports ready",
-            "connecting",
-            h.controller.getState().status,
-        )
-
-        h.feed("""AETHER_EVENT {"type":"tunnel_ready","transport":"h3"}""")
-
-        assertEquals("connected", h.controller.getState().status)
-    }
-
-    @Test
-    fun aMalformedEventIsCountedAndSurfacedNotDropped() {
+    fun endpointExitAndStatsEventsPopulateRuntimeTelemetry() {
         val h = harness()
 
-        h.feed("AETHER_EVENT {\"type\": \"connected\",")   // truncated JSON
-        h.feed("AETHER_EVENT not json at all")
-        h.feed("""AETHER_EVENT {"no_type": 1}""")
-
-        assertEquals("three unreadable events, three counts", 3, h.controller.malformedEventCount())
-        val rejected = h.logs().filter { it.contains("engine event rejected") }
-        assertEquals("each one is visible on the log stream", 3, rejected.size)
-        assertTrue(
-            "the count is part of the message so a stream of them cannot hide",
-            rejected.last().contains("#3"),
-        )
-        assertTrue(
-            "and they are error-level, not info",
-            h.levels().count { it == "error" } >= 3,
-        )
-        assertEquals("a malformed event still cannot claim a connection", "connecting", h.controller.getState().status)
-    }
-
-    @Test
-    fun anEndpointSelectedEventSetsTheEndpointWithoutChangingStatus() {
-        val h = harness()
-
-        h.feed("""AETHER_EVENT {"type":"endpoint_selected","addr":"162.159.198.1:443","protocol":"MASQUE H3"}""")
-
+        h.feed("[+] selected MASQUE gateway 162.159.198.1:443 (rtt 42.4ms)")
         assertEquals("162.159.198.1:443", h.controller.getState().endpoint)
+        assertEquals(42, h.controller.getState().handshakeRttMs)
         assertEquals("connecting", h.controller.getState().status)
-        assertEquals("the live scan card must be closed by the choice", "scan_done", h.scanEvents().last().optString("type"))
+
+        h.feed("[+] masque exit: 104.28.1.1 (DE)")
+        assertEquals("104.28.1.1 (DE)", h.controller.getState().exitInfo)
+
+        h.feed("[=] up 2.0 KiB down 4.0 KiB uptime 00:00:02")
+        val lastStats = h.stats().last()
+        assertEquals(2048L, lastStats.optLong("upBytes"))
+        assertEquals(4096L, lastStats.optLong("downBytes"))
+        assertEquals(2L, lastStats.optLong("uptimeSecs"))
     }
 
     @Test
     fun aPublishedStateIsASnapshotAndNotASharedMutable() {
-        val h = harness()
+        val h = harness(protocol = "wg")
         val before = h.controller.getState()
 
-        h.feed("""AETHER_EVENT {"type":"connected","detail":"proxy up"}""")
+        h.feed("[+] socks5 server listening on 127.0.0.1:1819")
 
         val after = h.controller.getState()
         assertEquals("connecting", before.status)
         assertEquals("connected", after.status)
-        assertFalse("getState() must not hand out something it later edits", before === after)
+        assertFalse(before === after)
     }
 
     @Test
     fun aConnectedTunnelThatVanishedIsNotReportedAsConnected() {
         val h = harness(routingMode = "tun")
-        h.feed("""AETHER_EVENT {"type":"proxy_ready","socks":"127.0.0.1:1819","http":"127.0.0.1:1820"}""")
-        h.feed("""AETHER_EVENT {"type":"connected","detail":"quic up"}""")
+        h.feed("[+] socks5 server listening on 127.0.0.1:1819")
+        h.feed("[+] masque tunnel validated")
         h.controller.onVpnEstablished()
         assertEquals("connected", h.controller.getState().status)
 
-        // The service closed the fd underneath the session (process kill, revoke
-        // that never reached the controller): the published status must not survive it.
         VpnTunnel.established(false, -1)
 
         val after = h.controller.getState()
-        // Not "connecting, waiting for the tunnel": a session whose engine still
-        // reports connected while the tun is gone means the device is no longer
-        // routed anywhere it is being protected. That is an error the user has to
-        // see, and rendering it as a transient wait is the same lie as the
-        // spinner that says "saving" when nothing is pending.
-        assertNotEquals("a vanished tun cannot be reported as connected", "connected", after.status)
+        assertNotEquals("connected", after.status)
         assertEquals("error", after.status)
         assertTrue(
-            "the message must name the dropped tunnel, got: ${after.detail}",
             after.detail.contains("tunnel", ignoreCase = true) &&
                 after.detail.contains("no longer routed", ignoreCase = true),
         )
-        // And the one-shot must actually be revoked, so a later engine event cannot
-        // re-assert the green badge over the dead path. (Whether it lands on
-        // "connecting" or straight back on "error" is the recheck's business; what
-        // must never happen is "connected" again while `VpnTunnel.up` is false.)
-        h.feed("""AETHER_EVENT {"type":"connected","detail":"quic up"}""")
+        h.feed("[+] masque tunnel validated")
         assertNotEquals("connected", h.controller.getState().status)
     }
 
-    // ─── T206: teardown must report what actually happened ────────────────────
     @Test
     fun disconnectReportsDisconnectedOnlyWhenTheStopWasAccepted() {
         val h = harness(routingMode = "tun")
-
         assertNull(h.controller.disconnect())
         assertEquals("disconnected", h.controller.getState().status)
     }
 
-    /**
-     * Stop-during-start, made deterministic through the runner seam: `launch` runs
-     * inside `EngineRunner.start()` while its lifecycle lock is held — the same
-     * place a real process spawn sits when the user taps Stop. Without the
-     * teardown epoch the stop publishes "Ready", the connect then launches the
-     * engine it was already past, and publishes "connecting" over the Ready.
-     */
     @Test
     fun aStopThatLandsDuringStartDoesNotLeaveAnEngineOrAConnectingUiBehind() {
         val tempDir = File(System.getProperty("java.io.tmpdir"), "session_race_${System.nanoTime()}").apply { mkdirs() }
@@ -354,7 +243,6 @@ class SessionControllerTest {
 
         val launcher = object : ProcessLauncher {
             override fun launch(command: List<String>, env: Map<String, String>): Process {
-                // The user's Stop arrives while the engine is being spawned.
                 controller.disconnect()
                 return FakeProcess(ProcessExitBehavior.GRACEFUL)
             }
@@ -370,31 +258,68 @@ class SessionControllerTest {
         val err = controller.connect(Settings(routingMode = "proxy-only"))
 
         assertNotNull("the connect must report that the stop won, got: $err", err)
-        assertEquals("the stop's Ready state is the true one", "disconnected", controller.getState().status)
-        assertFalse("no engine may be left running after the stop", controller.runner.isRunning())
+        assertEquals("disconnected", controller.getState().status)
+        assertFalse(controller.runner.isRunning())
         assertFalse(
-            "nothing may still claim to be connecting after the engine is gone",
             emitted.filter { it.first == "session://state" }.last().second.optString("status") == "connecting",
         )
         tempDir.deleteRecursively()
     }
 
-    /** The readiness/VPN gate keys off this predicate; "mim" once fell through
-     * startsWith("masque") and took the WireGuard arm, skipping the tunnel gate. */
     @Test
-    fun `masque family covers every masque-side engine name including mim`() {
-        for (p in listOf(
-            "masque", "masque-h2", "masque-h3", "h2", "h3", "warp",
-            "mim", "m2", "masque-in-masque", "masqueinmasque", "MASQUE", " mim ",
-        )) {
+    fun `masque family covers masque gool and mim`() {
+        for (p in listOf("masque", "gool", "gool-classic", "mim", "MASQUE", " mim ")) {
             assertTrue("'$p' is MASQUE-family", SessionController.isMasqueFamily(p))
         }
     }
 
     @Test
-    fun `wireguard-family protocols are not masque family`() {
-        for (p in listOf("wireguard", "wg", "gool", "wiw", "warp-in-warp", "", "nonsense")) {
+    fun `wireguard tor-only and psiphon-only are not masque family`() {
+        for (p in listOf("wg", "wireguard", "tor-only", "psiphon-only", "", "nonsense")) {
             assertFalse("'$p' is not MASQUE-family", SessionController.isMasqueFamily(p))
         }
+    }
+
+    @Test
+    fun `validateSettings enforces cross-option core constraints`() {
+        fun rejectField(s: Settings): String? =
+            try {
+                SessionController.validateSettings(s)
+                null
+            } catch (e: SettingRejected) {
+                e.field
+            }
+
+        assertEquals(
+            "torMode",
+            rejectField(Settings(torMode = "reverse", psiphonMode = "reverse")),
+        )
+        assertEquals(
+            "protocol",
+            rejectField(Settings(protocol = "wg", torMode = "reverse")),
+        )
+        assertEquals(
+            "protocol",
+            rejectField(Settings(protocol = "gool-classic", psiphonMode = "reverse")),
+        )
+        assertEquals(
+            "handshakeVia",
+            rejectField(Settings(protocol = "wg", transport = "h3", handshakeVia = "tor")),
+        )
+        assertEquals(
+            "handshakeVia",
+            rejectField(Settings(protocol = "masque", transport = "h2", handshakeVia = "tor")),
+        )
+        assertEquals(
+            "handshakeVia",
+            rejectField(Settings(protocol = "masque", transport = "h3", ipVersion = "v6", handshakeVia = "tor")),
+        )
+        assertEquals(
+            "upstream",
+            rejectField(Settings(upstream = "ftp://bad.example:21")),
+        )
+        assertNull(
+            rejectField(Settings(protocol = "masque", transport = "h3", ipVersion = "v4", handshakeVia = "tor", upstream = "socks5://127.0.0.1:9050")),
+        )
     }
 }

@@ -1,4 +1,10 @@
-import { releasePageUrl, type UpdateInfo, type UpdateProgress } from "../update";
+import {
+  coreReleasePageUrl,
+  releasePageUrl,
+  type CoreUpdateInfo,
+  type UpdateInfo,
+  type UpdateProgress,
+} from "../update";
 
 function ArrowUpRightIcon() {
   return (
@@ -86,7 +92,7 @@ export function InlineUpdateBanner({
           <ArrowUpRightIcon />
           <div className="update-banner-meta">
             <span>
-              <strong>v{updateInfo.latestVersion}</strong> is available
+              <strong>GUI v{updateInfo.latestVersion}</strong> is available
             </span>
             {updateProgress && updateProgress.stage !== "idle" && updateProgress.message ? (
               <span className="update-banner-sub">{updateProgress.message}</span>
@@ -148,6 +154,60 @@ export function InlineUpdateBanner({
   );
 }
 
+export interface CoreUpdateBannerProps {
+  coreUpdateInfo: CoreUpdateInfo | null;
+  onOpenRelease?: (url: string) => void;
+  onDismiss?: () => void;
+}
+
+export function CoreUpdateBanner({
+  coreUpdateInfo,
+  onOpenRelease,
+  onDismiss,
+}: CoreUpdateBannerProps) {
+  if (!coreUpdateInfo || !coreUpdateInfo.available) return null;
+
+  return (
+    <div className="update-banner" role="status">
+      <div className="update-banner-main">
+        <div className="error-banner-content">
+          <ArrowUpRightIcon />
+          <div className="update-banner-meta">
+            <span>
+              <strong>Official Core v{coreUpdateInfo.latestVersion}</strong> is out
+            </span>
+            <span className="update-banner-sub">
+              Bundled v{coreUpdateInfo.currentVersion} · tested core updates ship with Aether Next releases
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="banner-actions">
+        {onOpenRelease && (
+          <button
+            type="button"
+            className="banner-action"
+            onClick={() => onOpenRelease(coreReleasePageUrl(coreUpdateInfo.releaseUrl))}
+          >
+            View core release
+          </button>
+        )}
+        {onDismiss && (
+          <button
+            type="button"
+            className="error-banner-dismiss"
+            onClick={onDismiss}
+            aria-label="Dismiss core notice"
+          >
+            <CloseIcon />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export interface UpdateSettingsRowProps {
   appVersion: string;
   updateInfo: UpdateInfo | null;
@@ -182,12 +242,12 @@ export function UpdateSettingsRow({
         ? `v${updateInfo.latestVersion} ready (${updateInfo.assetName})`
         : updateInfo
           ? `Up to date (v${updateInfo.currentVersion})`
-          : `Installed v${appVersion} — checks GitHub Releases`;
+          : `Installed v${appVersion} — checks deathline94/aether-next`;
 
   return (
     <div className="setting-row">
       <div>
-        <strong>App Updates</strong>
+        <strong>GUI Updates</strong>
         <span>{statusLine}</span>
       </div>
       <div className="update-row-actions">
@@ -220,6 +280,63 @@ export function UpdateSettingsRow({
         >
           <RefreshIcon />
           <span>{updateChecking ? "Checking…" : "Check updates"}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export interface CoreUpdateSettingsRowProps {
+  coreVersion: string | null;
+  coreUpdateInfo: CoreUpdateInfo | null;
+  coreUpdateChecking: boolean;
+  coreUpdateError?: string | null;
+  onCheck: () => void | Promise<void>;
+  onOpenRelease?: (url: string) => void;
+}
+
+export function CoreUpdateSettingsRow({
+  coreVersion,
+  coreUpdateInfo,
+  coreUpdateChecking,
+  coreUpdateError = null,
+  onCheck,
+  onOpenRelease,
+}: CoreUpdateSettingsRowProps) {
+  const installed = coreVersion || "unknown";
+  const statusLine = coreUpdateError
+    ? `Check failed: ${coreUpdateError}`
+    : coreUpdateInfo?.available
+      ? `Upstream v${coreUpdateInfo.latestVersion} available (bundled v${coreUpdateInfo.currentVersion})`
+      : coreUpdateInfo
+        ? `Matches latest upstream (v${coreUpdateInfo.currentVersion})`
+        : `Bundled v${installed} — checks CluvexStudio/Aether`;
+
+  return (
+    <div className="setting-row">
+      <div>
+        <strong>Official Core Engine</strong>
+        <span>{statusLine}</span>
+      </div>
+      <div className="update-row-actions">
+        {coreUpdateInfo?.available && onOpenRelease && (
+          <button
+            type="button"
+            className="banner-action"
+            onClick={() => onOpenRelease(coreReleasePageUrl(coreUpdateInfo.releaseUrl))}
+          >
+            <ArrowUpRightIcon />
+            <span>View release</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="banner-action"
+          disabled={coreUpdateChecking}
+          onClick={() => void onCheck()}
+        >
+          <RefreshIcon />
+          <span>{coreUpdateChecking ? "Checking…" : "Check core"}</span>
         </button>
       </div>
     </div>

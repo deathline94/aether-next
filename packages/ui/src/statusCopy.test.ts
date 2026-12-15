@@ -8,7 +8,6 @@ import {
   carrierChip,
   endpointClaim,
   engineStateCopy,
-  fragSettingCopy,
   heroCopy,
   LOG_FILTER_LABELS,
   noiseSettingCopy,
@@ -24,18 +23,6 @@ import {
 } from "./statusCopy";
 import type { PlatformCapabilities } from "./statusCopy";
 
-/*
- * The table itself, tested as a table: every state, mode and protocol either has
- * an answer or this file says so.
- *
- * It lives in the package because that is where the copy now is, and it is run from
- * both apps' suites (see each `vite.config.ts`'s test include), which is the only
- * way it can mean what it asserts: one definition, two surfaces.
- *
- * The two records below stand in for what each app exports as `PLATFORM`. That
- * coupling is not implicit - each app's own copy test asserts its record's values,
- * so a platform record edited here, there or nowhere fails.
- */
 const PHONE: PlatformCapabilities = {
   canSetSystemProxy: false,
   routeName: "the Android VPN",
@@ -45,8 +32,8 @@ const PHONE: PlatformCapabilities = {
 
 const DESKTOP: PlatformCapabilities = {
   canSetSystemProxy: true,
-  routeName: "the tunnel device",
-  routeSubject: "The tunnel device",
+  routeName: "the local proxy",
+  routeSubject: "The local proxy",
   actionVerb: "Click",
 };
 
@@ -71,8 +58,6 @@ describe("the status table", () => {
   it("tells the four statuses apart, and answers one it has never seen", () => {
     const badges = RUNTIME_STATUSES.map((s) => heroCopy(s).badge);
     expect(new Set(badges).size).toBe(RUNTIME_STATUSES.length);
-    // A status the frame guard somehow let through is unknown, not undefined: a
-    // miss used to throw during a background event and take the window down.
     expect(heroCopy("reconnecting").badge).toBe("STATE UNKNOWN");
     expect(stateAnswer("reconnecting")).toBe("Unknown");
     expect(streamLabel("reconnecting")).toBe("No session running");
@@ -98,7 +83,7 @@ describe("the routing table", () => {
         expect(copy.body, `${name}/${mode} has no body`).not.toBe("");
         expect(listeners.http, `${name}/${mode} has no HTTP line`).not.toBe("");
         expect(listeners.socks, `${name}/${mode} has no SOCKS line`).not.toBe("");
-        expect(coverage.value, `${name}/${mode} has no coverage answer`).not.toBe("");
+        expect(coverage.answer, `${name}/${mode} has no coverage answer`).not.toBe("");
         expect(coverage.detail, `${name}/${mode} has no coverage detail`).not.toBe("");
       }
     }
@@ -119,18 +104,13 @@ describe("the routing table", () => {
   });
 
   it("keeps the platform difference in the one arm that has one", () => {
-    // The listener claim in `tun` and `proxy-only` is the same observable fact on
-    // both surfaces, so the strings must be identical...
     for (const mode of ["tun", "proxy-only"] as const) {
       expect(portStateCopy(true, mode, PHONE)).toEqual(portStateCopy(true, mode, DESKTOP));
     }
-    // ...and the `system-proxy` arm is the single place a platform may answer
-    // differently, because only one of them can write the setting at all.
     expect(portStateCopy(true, "system-proxy", DESKTOP).http).toMatch(/configured/);
     expect(portStateCopy(true, "system-proxy", PHONE).http).not.toMatch(/configured/);
     expect(connectedCopy("system-proxy", PHONE).body).toMatch(/does not let an app set the system proxy/i);
     expect(connectedCopy("system-proxy", DESKTOP).body).toMatch(/system proxy is set/i);
-    // An idle port is idle on either platform.
     for (const mode of ROUTING_MODES) {
       expect(portStateCopy(false, mode, PHONE)).toEqual(portStateCopy(false, mode, DESKTOP));
     }
@@ -141,26 +121,24 @@ describe("the protocol table", () => {
   it("names the protocol, the carrier and the transport of every protocol", () => {
     for (const protocol of TUNNEL_PROTOCOLS) {
       for (const transport of ["h3", "h2"] as const) {
-        const settings = { protocol, transport, noize: "medium" as const, quicInitialFrag: true, quicInitialFragSize: 96 };
+        const settings = { protocol, transport, noize: "firewall" as const };
         expect(protocolHeadline(settings), `${protocol} has no headline`).not.toBe("");
         expect(carrierChip(settings), `${protocol}/${transport} has no carrier`).not.toBe("");
         expect(transportName(settings), `${protocol}/${transport} has no transport`).not.toBe("");
         expect(noiseSettingCopy(settings)).not.toBe("");
-        expect(fragSettingCopy(settings)).not.toBe("");
         expect(cipherSettingCopy(protocol)).not.toBe("");
       }
     }
-    // A protocol's headline is its name, never the carrier glued onto it.
     expect(protocolHeadline({ protocol: "masque", transport: "h3" })).toBe("MASQUE");
     expect(protocolHeadline({ protocol: "masque", transport: "h2" })).toBe("MASQUE");
-    expect(protocolHeadline({ protocol: "gool", transport: "h2" })).not.toMatch(/WARP/);
+    expect(protocolHeadline({ protocol: "gool", transport: "h2" })).toBe("Gool (NAT64)");
   });
 
   it("calls a setting inert when the transport cannot use it", () => {
     expect(noiseSettingCopy({ protocol: "masque", transport: "h2", noize: "aggressive" })).toMatch(/off/i);
+    expect(noiseSettingCopy({ protocol: "tor-only", transport: "h3", noize: "gfw" })).toMatch(/off/i);
     expect(noiseSettingCopy({ protocol: "masque", transport: "h3", noize: "off" })).toBe("Off");
-    expect(noiseSettingCopy({ protocol: "masque", transport: "h3", noize: "medium" })).toContain("medium");
-    expect(fragSettingCopy({ quicInitialFrag: false, quicInitialFragSize: 96 })).toBe("Off");
+    expect(noiseSettingCopy({ protocol: "masque", transport: "h3", noize: "gfw" })).toContain("gfw");
   });
 });
 
@@ -192,9 +170,6 @@ describe("the console table", () => {
     const labels = LOG_FILTER_LABELS.map((f) => f.label);
     expect(new Set(ids).size).toBe(4);
     expect(new Set(labels).size).toBe(4);
-    // Three of the four ids are internal names, and printing them *was* the defect
-    // this table replaced. `errors` is the one whose label is legitimately also the
-    // plain English word, so the check is against the stored token's spelling.
     for (const { id, label } of LOG_FILTER_LABELS) {
       if (id === "errors") continue;
       expect(label.toLowerCase(), `${id} is its own label`).not.toBe(id);

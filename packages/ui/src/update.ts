@@ -1,12 +1,11 @@
 /**
- * Shared inline auto-update contract for Desktop and Android.
- *
- * Keeping the payload types, URL sanitizer, and progress parsers in `packages/ui`
- * ensures both surfaces present identical update state transitions and keeps the
- * frontend fork ratchet from drifting when update UX evolves.
+ * Shared startup/manual update contract for Desktop and Android:
+ * - GUI updates from deathline94/aether-next (inline download + install)
+ * - Official Core status check from CluvexStudio/Aether (informational only; no auto-update)
  */
 
 export const RELEASES_PAGE = "https://github.com/deathline94/aether-next/releases";
+export const CORE_RELEASES_PAGE = "https://github.com/CluvexStudio/Aether/releases";
 
 export type UpdateStage =
   | "idle"
@@ -27,6 +26,14 @@ export interface UpdateInfo {
   assetUrl: string;
   assetSize: number;
   sha256: string | null;
+  notes: string;
+}
+
+export interface CoreUpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
   notes: string;
 }
 
@@ -54,21 +61,29 @@ const VALID_STAGES = new Set<UpdateStage>([
   "error",
 ]);
 
-export function releasePageUrl(candidate: unknown): string {
-  if (typeof candidate !== "string") return RELEASES_PAGE;
+function sanitizeGithubReleasesUrl(candidate: unknown, repoPath: string, fallback: string): string {
+  if (typeof candidate !== "string") return fallback;
   try {
     const parsed = new URL(candidate);
     if (
       parsed.protocol === "https:" &&
       parsed.hostname === "github.com" &&
-      parsed.pathname.startsWith("/deathline94/aether-next/releases")
+      parsed.pathname.startsWith(repoPath)
     ) {
       return parsed.toString();
     }
   } catch {
     /* ignore */
   }
-  return RELEASES_PAGE;
+  return fallback;
+}
+
+export function releasePageUrl(candidate: unknown): string {
+  return sanitizeGithubReleasesUrl(candidate, "/deathline94/aether-next/releases", RELEASES_PAGE);
+}
+
+export function coreReleasePageUrl(candidate: unknown): string {
+  return sanitizeGithubReleasesUrl(candidate, "/CluvexStudio/Aether/releases", CORE_RELEASES_PAGE);
 }
 
 export function parseUpdateInfo(raw: unknown): UpdateInfo | null {
@@ -83,9 +98,10 @@ export function parseUpdateInfo(raw: unknown): UpdateInfo | null {
   ) {
     return null;
   }
-  const size = typeof r.assetSize === "number" && Number.isFinite(r.assetSize) && r.assetSize >= 0
-    ? r.assetSize
-    : 0;
+  const size =
+    typeof r.assetSize === "number" && Number.isFinite(r.assetSize) && r.assetSize >= 0
+      ? r.assetSize
+      : 0;
   return {
     available: r.available,
     currentVersion: r.currentVersion,
@@ -99,15 +115,37 @@ export function parseUpdateInfo(raw: unknown): UpdateInfo | null {
   };
 }
 
+export function parseCoreUpdateInfo(raw: unknown): CoreUpdateInfo | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.available !== "boolean" ||
+    typeof r.currentVersion !== "string" ||
+    typeof r.latestVersion !== "string"
+  ) {
+    return null;
+  }
+  return {
+    available: r.available,
+    currentVersion: r.currentVersion,
+    latestVersion: r.latestVersion,
+    releaseUrl: coreReleasePageUrl(r.releaseUrl),
+    notes: typeof r.notes === "string" ? r.notes : "",
+  };
+}
+
 export function parseUpdateProgress(raw: unknown): UpdateProgress | null {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw as Record<string, unknown>;
-  const stage = typeof r.stage === "string" && VALID_STAGES.has(r.stage as UpdateStage)
-    ? (r.stage as UpdateStage)
-    : null;
+  const stage =
+    typeof r.stage === "string" && VALID_STAGES.has(r.stage as UpdateStage)
+      ? (r.stage as UpdateStage)
+      : null;
   if (!stage) return null;
   const downloadedBytes =
-    typeof r.downloadedBytes === "number" && Number.isFinite(r.downloadedBytes) && r.downloadedBytes >= 0
+    typeof r.downloadedBytes === "number" &&
+    Number.isFinite(r.downloadedBytes) &&
+    r.downloadedBytes >= 0
       ? r.downloadedBytes
       : 0;
   const totalBytes =

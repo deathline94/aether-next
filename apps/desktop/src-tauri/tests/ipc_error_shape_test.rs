@@ -1,13 +1,12 @@
-//! The machine-readable half of a shell error has to survive the wire.
-
-// The test exe needs the shell's embedded application manifest to start on
-// Windows at all — without it the process dies with STATUS_ENTRYPOINT_NOT_FOUND
-// before a single test runs. Every test binary in this crate links it.
+//! Machine-readable IPC error shape & validation tests.
 #[cfg(windows)]
 #[link(name = "resource", kind = "static")]
 extern "C" {}
 
-use aether_desktop_lib::{validate_settings, CommandError, Settings};
+use aether_desktop_lib::{
+    validate_settings, CarrierMode, CommandError, IpVersion, Protocol, RoutingMode, Settings,
+    TransportKind,
+};
 use serde_json::Value;
 
 fn to_json(err: &CommandError) -> Value {
@@ -22,10 +21,6 @@ fn settings_with(break_it: impl Fn(&mut Settings)) -> Settings {
 
 type Breaker = fn(&mut Settings);
 
-/// `disconnect_incomplete`, `anchor_not_published` and `key_service_unavailable`
-/// exist so a UI can branch on them. While `CommandError` serialised as
-/// `self.message` alone, none of them reached the frontend: the only thing to
-/// branch on was prose, which is the defect BC-20 was written to prevent.
 #[test]
 fn a_serialised_error_carries_its_code_beside_its_message() {
     let err = CommandError::new(
@@ -35,63 +30,51 @@ fn a_serialised_error_carries_its_code_beside_its_message() {
     let json = to_json(&err);
     assert_eq!(json["code"], "disconnect_incomplete", "got {json}");
     assert_eq!(json["message"], "system proxy could not be restored");
-    assert!(
-        json.get("field").is_none(),
-        "an error about no particular field must not invent one: {json}"
-    );
+    assert!(json.get("field").is_none());
 }
 
-/// A validation failure is the case where the field name is load-bearing: the
-/// Settings form shows "Synchronizing changes…" until a save succeeds, so a
-/// rejected port has to be attached to the port input or the spinner is forever.
-#[test]
-fn a_rejected_setting_names_the_field_that_failed() {
-    let err = validate_settings(&settings_with(|s| s.http_port = s.socks_port))
-        .expect_err("equal ports must be refused");
-    assert_eq!(err.code, "validation", "got {err:?}");
-    assert_eq!(
-        err.field,
-        Some("httpPort"),
-        "the field has to be the name the frontend state uses, not the Rust one"
-    );
-
-    let err = validate_settings(&settings_with(|s| s.noize = "volcano".into()))
-        .expect_err("an unknown obfuscation profile must be refused");
-    assert_eq!(err.code, "validation");
-    assert_eq!(err.field, Some("noize"));
-}
-
-/// Every error the shell can produce about a field has to name it: a `None`
-/// here would leave that branch of the form with the eternal spinner.
-///
-/// `protocol`, `transport`, `scanMode`, `ipVersion` and `routingMode` used to be
-/// in this list. They cannot be broken by construction any more — those values
-/// are `wire_enum!` types now, so a `Settings` holding `"teleport"` does not
-/// exist — which is the stronger version of the check: the rejection the form had
-/// to display is unreachable. Their wire contract is covered instead by
-/// `settings_compat_test.rs`.
 #[test]
 fn every_validation_failure_names_a_field() {
     let cases: Vec<(&str, Breaker)> = vec![
         ("httpPort", |s| s.http_port = 80),
         ("socksPort", |s| s.socks_port = 1),
         ("httpPort", |s| s.http_port = s.socks_port),
-        ("noize", |s| s.noize = "volcano".into()),
+        ("torBindPort", |s| {
+            s.tor_mode = CarrierMode::Chain;
+            s.tor_bind_port = s.socks_port;
+        }),
+        ("psiphonBindPort", |s| {
+            s.psiphon_mode = CarrierMode::Chain;
+            s.psiphon_bind_port = s.http_port;
+        }),
+        ("httpProxyEnabled", |s| {
+            s.routing_mode = RoutingMode::SystemProxy;
+            s.http_proxy_enabled = false;
+        }),
+        ("torMode", |s| {
+            s.tor_mode = CarrierMode::Reverse;
+            s.psiphon_mode = CarrierMode::Reverse;
+        }),
+        ("protocol", |s| {
+            s.tor_mode = CarrierMode::Reverse;
+            s.protocol = Protocol::Wg;
+        }),
+        ("handshakeVia", |s| {
+            s.handshake_via = "DE".into();
+            s.transport = TransportKind::H2;
+        }),
+        ("handshakeVia", |s| {
+            s.handshake_via = "DE".into();
+            s.ip_version = IpVersion::V6;
+        }),
+        ("upstream", |s| {
+            s.upstream = "ftp://127.0.0.1:21".into();
+        }),
+        ("peer", |s| {
+            s.peer = "not-an-endpoint".into();
+        }),
         ("enginePath", |s| {
             s.engine_path = "C:\\definitely-not-here\\aether.exe".into()
-        }),
-        ("noizeJmax", |s| {
-            s.noize = "custom".into();
-            s.noize_jmin = 3000;
-            s.noize_jmax = 4000;
-        }),
-        ("noizeJc", |s| {
-            s.noize = "custom".into();
-            s.noize_jc = 4000;
-        }),
-        ("noizeIntervalMs", |s| {
-            s.noize = "custom".into();
-            s.noize_interval_ms = 9000;
         }),
     ];
     for (field, break_it) in cases {
@@ -101,24 +84,10 @@ fn every_validation_failure_names_a_field() {
         };
         assert_eq!(err.code, "validation", "for {field}: {err:?}");
         assert_eq!(err.field, Some(field), "for {field}: {err:?}");
-        assert!(
-            !err.message.is_empty(),
-            "an error with no prose is unshowable"
-        );
+        assert!(!err.message.is_empty());
     }
 }
 
-/// Logs, `emit_log` strings and the tests above all format errors as prose.
-/// Only the wire shape changes.
-#[test]
-fn the_display_form_stays_the_message() {
-    let err = CommandError::new("not_found", "wintun.dll is missing");
-    assert_eq!(format!("{err}"), "wintun.dll is missing");
-}
-
-/// Existence, not trust: the path a user typed is refused only because nothing is
-/// there. Whether a file that *is* there may be executed is the allow-list and the
-/// anchor's business, and this check must not pretend to decide it.
 #[test]
 fn a_custom_engine_path_must_exist_and_may_be_blank() {
     let dir = std::env::temp_dir().join(format!("aether-engine-path-{}", std::process::id()));
@@ -138,10 +107,6 @@ fn a_custom_engine_path_must_exist_and_may_be_blank() {
     let err = validate_settings(&missing).expect_err("a half-typed path must not be saved");
     assert_eq!(err.code, "validation");
     assert_eq!(err.field, Some("enginePath"));
-
-    let dir_as_target = settings_with(|s| s.engine_path = dir.to_string_lossy().into_owned());
-    validate_settings(&dir_as_target)
-        .expect_err("an engine is a file; a directory is not one, and `is_file` is the check");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

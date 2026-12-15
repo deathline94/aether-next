@@ -1,0 +1,23 @@
+{
+  "repo": "CluvexStudio/Aether",
+  "version": "2.5.0",
+  "tag": "v2.5.0",
+  "assets": {
+    "windows-x86_64": {
+      "file": "aether-windows-x86_64.zip",
+      "sha256": "5e1200abf0c4ad0ed26677d4af8622b08aa4adb8005abd9bd28ed1e03102ed0e"
+    },
+    "android-arm64-v8a": {
+      "file": "aether-android-arm64.tar.gz",
+      "sha256": "24e5ada7cab528da4c876c6686c3b67f3500a70e4a146139f18a620800c12c5f"
+    },
+    "android-armeabi-v7a": {
+      "file": "aether-android-armv7.tar.gz",
+      "sha256": "15b30531c8357da2181f693cd4d5cc99f17db03b1b8c0f1f3493b41e73ea4581"
+    },
+    "android-x86_64": {
+      "file": "aether-android-x86_64.tar.gz",
+      "sha256": "5e821701ff77fb083f36101e3a7ed8417a38c407e204e5ff4b270c08221652df"
+    }
+  }
+}

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  parseCoreUpdateInfo,
   parseUpdateInfo,
   parseUpdateProgress,
+  type CoreUpdateInfo,
   type InstallOutcome,
   type UpdateInfo,
   type UpdateProgress,
@@ -13,7 +15,9 @@ export interface InlineUpdaterDeps {
   connected: boolean;
   routingMode: string;
   httpPort: number;
-  checkUpdateCmd: (args: { httpPort: number; useLocalProxy: boolean }) => Promise<unknown>;
+  httpProxyEnabled?: boolean;
+  checkUpdateCmd: (args: { httpPort: number | null; useLocalProxy: boolean }) => Promise<unknown>;
+  checkCoreUpdateCmd?: (args: { httpPort: number | null; useLocalProxy: boolean }) => Promise<unknown>;
   downloadInstallCmd: (args: {
     assetUrl: string;
     assetName: string;
@@ -32,17 +36,21 @@ export interface InlineUpdaterState {
   updateChecking: boolean;
   updateDismissed: boolean;
   updateCheckError: string | null;
+  coreUpdateInfo: CoreUpdateInfo | null;
+  coreUpdateChecking: boolean;
+  coreUpdateDismissed: boolean;
+  coreUpdateError: string | null;
   checkForUpdates: () => Promise<void>;
+  checkCoreUpdates: () => Promise<void>;
   installUpdate: () => Promise<void>;
   dismissUpdate: () => void;
+  dismissCoreUpdate: () => void;
 }
 
 /**
- * Shared auto-check and in-app download/install hook for Desktop and Android.
- *
- * Routes GitHub API and asset fetches through the local HTTP proxy when
- * connected in non-TUN modes so update checks never bypass an active proxy
- * session, and falls back to direct access otherwise (including TUN mode).
+ * Shared startup and manual update checker for Desktop and Android.
+ * Checks both the Aether Next GUI release (inline install) and the official
+ * CluvexStudio/Aether core release (informational notice only; never auto-updates core).
  */
 export function useInlineUpdater({
   appVersion,
@@ -50,7 +58,9 @@ export function useInlineUpdater({
   connected,
   routingMode,
   httpPort,
+  httpProxyEnabled = true,
   checkUpdateCmd,
+  checkCoreUpdateCmd,
   downloadInstallCmd,
   listenEvent,
   formatError,
@@ -62,10 +72,17 @@ export function useInlineUpdater({
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
 
+  const [coreUpdateInfo, setCoreUpdateInfo] = useState<CoreUpdateInfo | null>(null);
+  const [coreUpdateChecking, setCoreUpdateChecking] = useState(false);
+  const [coreUpdateDismissed, setCoreUpdateDismissed] = useState(false);
+  const [coreUpdateError, setCoreUpdateError] = useState<string | null>(null);
+
   const startupCheckedRef = useRef(false);
-  const succeededCheckRef = useRef(false);
+  const succeededGuiCheckRef = useRef(false);
+  const succeededCoreCheckRef = useRef(false);
   const connectedRetryRef = useRef(false);
-  const checkingRef = useRef(false);
+  const checkingGuiRef = useRef(false);
+  const checkingCoreRef = useRef(false);
   const installingRef = useRef(false);
 
   useEffect(() => {
@@ -87,16 +104,16 @@ export function useInlineUpdater({
     };
   }, [listenEvent]);
 
-  const runCheck = useCallback(
+  const runGuiCheck = useCallback(
     async (silent: boolean) => {
-      if (checkingRef.current) return;
-      checkingRef.current = true;
+      if (checkingGuiRef.current) return;
+      checkingGuiRef.current = true;
       setUpdateChecking(true);
       if (!silent) setUpdateCheckError(null);
       try {
-        const useLocalProxy = connected && routingMode !== "tun";
+        const useLocalProxy = connected && routingMode !== "tun" && httpProxyEnabled;
         const raw = await checkUpdateCmd({
-          httpPort,
+          httpPort: useLocalProxy ? httpPort : null,
           useLocalProxy,
         });
         const parsed = parseUpdateInfo(raw);
@@ -105,12 +122,12 @@ export function useInlineUpdater({
         }
         setUpdateInfo(parsed);
         setUpdateCheckError(null);
-        succeededCheckRef.current = true;
+        succeededGuiCheckRef.current = true;
         if (parsed.available) {
           setUpdateDismissed(false);
           appendLog({
             level: "info",
-            message: `Update available: v${parsed.latestVersion} (${parsed.assetName})`,
+            message: `GUI update available: v${parsed.latestVersion} (${parsed.assetName})`,
           });
         } else if (!silent) {
           appendLog({
@@ -122,32 +139,88 @@ export function useInlineUpdater({
         const msg = formatError(err);
         if (!silent) {
           setUpdateCheckError(msg);
-          appendLog({ level: "warn", message: `Update check failed: ${msg}` });
+          appendLog({ level: "warn", message: `GUI update check failed: ${msg}` });
         }
       } finally {
-        checkingRef.current = false;
+        checkingGuiRef.current = false;
         setUpdateChecking(false);
       }
     },
-    [appendLog, checkUpdateCmd, connected, formatError, httpPort, routingMode],
+    [appendLog, checkUpdateCmd, connected, formatError, httpPort, httpProxyEnabled, routingMode],
   );
 
-  // Auto-check once on startup once real appVersion is hydrated, and retry once
-  // when a tunnel connects if the pre-tunnel startup check could not reach GitHub.
+  const runCoreCheck = useCallback(
+    async (silent: boolean) => {
+      if (!checkCoreUpdateCmd || checkingCoreRef.current) return;
+      checkingCoreRef.current = true;
+      setCoreUpdateChecking(true);
+      if (!silent) setCoreUpdateError(null);
+      try {
+        const useLocalProxy = connected && routingMode !== "tun" && httpProxyEnabled;
+        const raw = await checkCoreUpdateCmd({
+          httpPort: useLocalProxy ? httpPort : null,
+          useLocalProxy,
+        });
+        const parsed = parseCoreUpdateInfo(raw);
+        if (!parsed) {
+          throw new Error("Core update check returned an unexpected payload.");
+        }
+        setCoreUpdateInfo(parsed);
+        setCoreUpdateError(null);
+        succeededCoreCheckRef.current = true;
+        if (parsed.available) {
+          setCoreUpdateDismissed(false);
+          appendLog({
+            level: "info",
+            message: `Official CluvexStudio/Aether core v${parsed.latestVersion} is out (bundled v${parsed.currentVersion}).`,
+          });
+        } else if (!silent) {
+          appendLog({
+            level: "info",
+            message: `Official Aether core v${parsed.currentVersion} matches latest upstream.`,
+          });
+        }
+      } catch (err) {
+        const msg = formatError(err);
+        if (!silent) {
+          setCoreUpdateError(msg);
+          appendLog({ level: "warn", message: `Core update check failed: ${msg}` });
+        }
+      } finally {
+        checkingCoreRef.current = false;
+        setCoreUpdateChecking(false);
+      }
+    },
+    [appendLog, checkCoreUpdateCmd, connected, formatError, httpPort, httpProxyEnabled, routingMode],
+  );
+
+  // Auto-check both GUI and Core once on startup once real appVersion is hydrated,
+  // and retry once after tunnel connects if initial checks failed pre-tunnel.
   useEffect(() => {
     if (!appVersion || appVersion === fallbackVersion) return;
     if (!startupCheckedRef.current) {
       startupCheckedRef.current = true;
-      void runCheck(true);
+      void Promise.allSettled([runGuiCheck(true), runCoreCheck(true)]);
       return;
     }
-    if (connected && !succeededCheckRef.current && !connectedRetryRef.current) {
+    if (
+      connected &&
+      !connectedRetryRef.current &&
+      (!succeededGuiCheckRef.current || (Boolean(checkCoreUpdateCmd) && !succeededCoreCheckRef.current))
+    ) {
       connectedRetryRef.current = true;
-      void runCheck(true);
+      void Promise.allSettled([
+        !succeededGuiCheckRef.current ? runGuiCheck(true) : Promise.resolve(),
+        checkCoreUpdateCmd && !succeededCoreCheckRef.current ? runCoreCheck(true) : Promise.resolve(),
+      ]);
     }
-  }, [appVersion, connected, fallbackVersion, runCheck]);
+  }, [appVersion, checkCoreUpdateCmd, connected, fallbackVersion, runCoreCheck, runGuiCheck]);
 
-  const checkForUpdates = useCallback(() => runCheck(false), [runCheck]);
+  const checkForUpdates = useCallback(async () => {
+    await Promise.allSettled([runGuiCheck(false), runCoreCheck(false)]);
+  }, [runCoreCheck, runGuiCheck]);
+
+  const checkCoreUpdates = useCallback(() => runCoreCheck(false), [runCoreCheck]);
 
   const installUpdate = useCallback(async () => {
     if (installingRef.current || !updateInfo || !updateInfo.available || !updateInfo.assetUrl) return;
@@ -160,7 +233,7 @@ export function useInlineUpdater({
       message: "Starting update download...",
     });
     try {
-      const useLocalProxy = connected && routingMode !== "tun";
+      const useLocalProxy = connected && routingMode !== "tun" && httpProxyEnabled;
       const outcome = await downloadInstallCmd({
         assetUrl: updateInfo.assetUrl,
         assetName: updateInfo.assetName,
@@ -206,9 +279,10 @@ export function useInlineUpdater({
     } finally {
       installingRef.current = false;
     }
-  }, [appendLog, connected, downloadInstallCmd, formatError, httpPort, routingMode, updateInfo]);
+  }, [appendLog, connected, downloadInstallCmd, formatError, httpPort, httpProxyEnabled, routingMode, updateInfo]);
 
   const dismissUpdate = useCallback(() => setUpdateDismissed(true), []);
+  const dismissCoreUpdate = useCallback(() => setCoreUpdateDismissed(true), []);
 
   return {
     updateInfo: updateDismissed ? null : updateInfo,
@@ -216,8 +290,14 @@ export function useInlineUpdater({
     updateChecking,
     updateDismissed,
     updateCheckError,
+    coreUpdateInfo: coreUpdateDismissed ? null : coreUpdateInfo,
+    coreUpdateChecking,
+    coreUpdateDismissed,
+    coreUpdateError,
     checkForUpdates,
+    checkCoreUpdates,
     installUpdate,
     dismissUpdate,
+    dismissCoreUpdate,
   };
 }

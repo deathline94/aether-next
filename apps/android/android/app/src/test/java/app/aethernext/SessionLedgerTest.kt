@@ -133,7 +133,8 @@ class SessionLedgerTest {
                 SessionLedger(context).takeUnfinished(),
             )
 
-            feed("""AETHER_EVENT {"type":"connected","detail":"proxy up"}""")
+            feed("[+] masque tunnel validated")
+            feed("[+] socks5 server listening on 127.0.0.1:1819")
             assertNotNull(
                 "a live tunnel has to be recorded, or its death cannot be noticed",
                 SessionLedger(context).takeUnfinished(),

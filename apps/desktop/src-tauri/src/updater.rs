@@ -19,6 +19,9 @@ use tauri_plugin_opener::OpenerExt;
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/deathline94/aether-next/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/deathline94/aether-next/releases";
+const CORE_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/CluvexStudio/Aether/releases/latest";
+const CORE_RELEASES_PAGE: &str = "https://github.com/CluvexStudio/Aether/releases";
 const MAX_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
 const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "github.com",
@@ -37,6 +40,16 @@ pub struct UpdateInfo {
     pub asset_url: String,
     pub asset_size: u64,
     pub sha256: Option<String>,
+    pub notes: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreUpdateInfo {
+    pub available: bool,
+    pub current_version: String,
+    pub latest_version: String,
+    pub release_url: String,
     pub notes: String,
 }
 
@@ -263,6 +276,78 @@ pub fn validate_asset_name(name: &str) -> Result<(), CommandError> {
         ));
     }
     Ok(())
+}
+
+fn sanitize_core_release_page(candidate: Option<&str>) -> String {
+    match candidate {
+        Some(url) if url.starts_with("https://github.com/CluvexStudio/Aether/releases") => {
+            url.to_string()
+        }
+        _ => CORE_RELEASES_PAGE.to_string(),
+    }
+}
+
+pub(crate) fn check_core_update_blocking(
+    app: AppHandle,
+    http_port: Option<u16>,
+    use_local_proxy: bool,
+) -> Result<CoreUpdateInfo, CommandError> {
+    let settings = crate::settings::load_settings_or_defaults(&app);
+    let current = crate::engine::read_core_version(&app, &settings)?;
+    let client = build_http_client(http_port, use_local_proxy, 20)?;
+    let resp = client
+        .get(CORE_LATEST_RELEASE_API)
+        .set("User-Agent", &user_agent())
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| {
+            CommandError::new("core_update_check_failed", format!("Core update check failed: {e}"))
+        })?;
+
+    let body = resp.into_string().map_err(|e| {
+        CommandError::new(
+            "core_update_check_failed",
+            format!("Invalid response body from CluvexStudio/Aether Releases: {e}"),
+        )
+    })?;
+    let payload: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
+        CommandError::new(
+            "core_update_check_failed",
+            format!("Invalid JSON from CluvexStudio/Aether Releases: {e}"),
+        )
+    })?;
+
+    let tag = payload
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if tag.is_empty() {
+        return Err(CommandError::new(
+            "core_update_check_failed",
+            "Latest CluvexStudio/Aether release is missing tag_name.",
+        ));
+    }
+
+    let latest_version = tag.strip_prefix('v').unwrap_or(tag).to_string();
+    let release_url = sanitize_core_release_page(payload.get("html_url").and_then(|v| v.as_str()));
+    let notes = payload
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(1500)
+        .collect();
+    let available = semver_gt(&latest_version, &current);
+
+    Ok(CoreUpdateInfo {
+        available,
+        current_version: current,
+        latest_version,
+        release_url,
+        notes,
+    })
 }
 
 fn sanitize_release_page(candidate: Option<&str>) -> String {
@@ -621,7 +706,6 @@ pub(crate) fn download_and_install_blocking(
             100,
             "Stopping tunnel and applying portable update...",
         );
-        crate::scan::stop_scan_child(&app.state::<crate::state::AppState>().scan_child);
         let _ = crate::supervision::disconnect_blocking(app.clone());
 
         let script_path = dir.join("apply-portable-update.ps1");
@@ -661,7 +745,6 @@ pub(crate) fn download_and_install_blocking(
         100,
         "Stopping tunnel and launching installer...",
     );
-    crate::scan::stop_scan_child(&app.state::<crate::state::AppState>().scan_child);
     let _ = crate::supervision::disconnect_blocking(app.clone());
     app.opener()
         .open_path(&dest_str, None::<&str>)
@@ -1015,15 +1098,14 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         let target_dir = base.join("target");
         let updates_dir = base.join("updates");
-        fs::create_dir_all(target_dir.join("engine")).unwrap();
+        fs::create_dir_all(target_dir.join("engine").join("pt")).unwrap();
         fs::create_dir_all(&updates_dir).unwrap();
 
         fs::write(target_dir.join("AetherNext-Desktop.exe"), b"v1-desktop").unwrap();
-        fs::write(target_dir.join("wintun.dll"), b"v1-wintun").unwrap();
         fs::write(target_dir.join("engine").join("aether.exe"), b"v1-engine").unwrap();
         fs::write(
-            target_dir.join("engine").join("wintun.dll"),
-            b"v1-engine-wintun",
+            target_dir.join("engine").join("pt").join("lyrebird.exe"),
+            b"v1-lyrebird",
         )
         .unwrap();
 
@@ -1032,9 +1114,8 @@ mod tests {
             &zip_path,
             &[
                 ("AetherNext-Desktop.exe", b"v2-desktop"),
-                ("wintun.dll", b"v2-wintun"),
                 ("engine/aether.exe", b"v2-engine"),
-                ("engine/wintun.dll", b"v2-engine-wintun"),
+                ("engine/pt/lyrebird.exe", b"v2-lyrebird"),
             ],
         );
 
@@ -1061,16 +1142,12 @@ mod tests {
             "portable-update.log:\n{log}"
         );
         assert_eq!(
-            fs::read(target_dir.join("wintun.dll")).unwrap(),
-            b"v2-wintun"
-        );
-        assert_eq!(
             fs::read(target_dir.join("engine").join("aether.exe")).unwrap(),
             b"v2-engine"
         );
         assert_eq!(
-            fs::read(target_dir.join("engine").join("wintun.dll")).unwrap(),
-            b"v2-engine-wintun"
+            fs::read(target_dir.join("engine").join("pt").join("lyrebird.exe")).unwrap(),
+            b"v2-lyrebird"
         );
         assert!(!target_dir.join("engine").join("engine").exists());
         let mut top_entries: Vec<String> = fs::read_dir(&target_dir)
@@ -1078,10 +1155,7 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         top_entries.sort();
-        assert_eq!(
-            top_entries,
-            vec!["AetherNext-Desktop.exe", "engine", "wintun.dll"]
-        );
+        assert_eq!(top_entries, vec!["AetherNext-Desktop.exe", "engine"]);
         assert!(!zip_path.exists());
 
         assert!(

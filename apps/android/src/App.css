@@ -514,8 +514,7 @@ option:disabled { color: var(--muted); }
   max-width: 320px;
 }
 
-.mobile-hero-cta,
-.mobile-full-cta {
+.mobile-hero-cta {
   width: 100%;
   min-height: 52px;
   margin-top: 8px;
@@ -634,14 +633,6 @@ option:disabled { color: var(--muted); }
 .grouped-row-copy code {
   font-size: 13.5px;
   color: var(--fg);
-}
-
-.toggle-hit-area {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  min-height: 44px;
 }
 
 /* Native Bottom Sheet */
@@ -898,12 +889,6 @@ option:disabled { color: var(--muted); }
   color: var(--muted);
 }
 
-.section-subcopy {
-  margin: 0;
-  font-size: 13px;
-  color: var(--muted);
-}
-
 .setting-row {
   display: flex;
   flex-wrap: wrap;
@@ -962,190 +947,6 @@ option:disabled { color: var(--muted); }
 .field-hint {
   font-size: var(--text-label);
   color: var(--muted);
-}
-
-.custom-noise-matrix {
-  padding: 12px;
-  border-radius: var(--radius-card);
-  background: var(--panel-2);
-  border: 1px solid var(--edge);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.matrix-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--fg);
-}
-
-.matrix-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 10px;
-}
-
-.matrix-cell {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.matrix-cell label {
-  font-size: 13px;
-  color: var(--muted);
-}
-
-/* Scanner */
-.scan-headline {
-  font-size: 13.5px;
-  color: var(--fg);
-}
-
-.scan-inline-progress {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.scan-progress-header,
-.scan-card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.scan-progress-bar-bg {
-  width: 100%;
-  height: 8px;
-  border-radius: var(--radius-pill);
-  background: var(--panel-2);
-  border: 1px solid var(--edge);
-  overflow: hidden;
-}
-
-.scan-progress-bar-fill {
-  width: 100%;
-  height: 100%;
-  background: var(--emerald);
-  transform-origin: left center;
-  transition: transform 180ms var(--ease-fluid);
-  will-change: transform;
-}
-
-.scan-inline-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.scanner-action-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.spin-icon {
-  will-change: transform;
-  animation: spin 2s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.discovered-proto-dock {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-height: 36px;
-}
-
-.proto-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 4px 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--edge-interactive);
-  background: var(--panel);
-  color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 500;
-  transition: background-color var(--duration-fast) ease, border-color var(--duration-fast) ease, transform 100ms ease;
-}
-
-.proto-tab.active {
-  background: var(--panel-active);
-  border-color: var(--emerald-border);
-  color: var(--emerald);
-  font-weight: 600;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .proto-tab:hover:not(.active) {
-    background: var(--panel-hover);
-  }
-}
-
-.proto-tab:active {
-  transform: scale(0.97);
-}
-
-.discovered-list {
-  height: 300px;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-}
-
-.discovered-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 52px;
-  padding: 8px 10px;
-  border-radius: var(--radius-card);
-  border: 1px solid var(--edge);
-  background: var(--panel-2);
-}
-
-.discovered-info,
-.discovered-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.connect-direct-btn {
-  min-height: 34px;
-  padding: 4px 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--cta-connect-bottom);
-  background: var(--cta-connect-bottom);
-  color: var(--fg-on-dark);
-  font-size: 12.5px;
-  font-weight: 500;
-  transition: background-color var(--duration-fast) ease, transform 100ms ease;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .connect-direct-btn:hover:not(:disabled) {
-    background: var(--cta-connect-hover-bottom);
-  }
-}
-
-.connect-direct-btn:active:not(:disabled) {
-  transform: scale(0.97);
 }
 
 /* Activity */

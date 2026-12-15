@@ -17,11 +17,11 @@ class BridgeEnvelopeTest {
 
     @Test
     fun errorEnvelopeCarriesTheCodeAndOmitsAnAbsentField() {
-        val json = JSONObject(bridgeErr("not_found", "wintun.dll is missing", null))
+        val json = JSONObject(bridgeErr("not_found", "libaether.so is missing", null))
         assertFalse(json.getBoolean("ok"))
         val error = json.getJSONObject("error")
         assertEquals("not_found", error.getString("code"))
-        assertEquals("wintun.dll is missing", error.getString("message"))
+        assertEquals("libaether.so is missing", error.getString("message"))
         assertFalse("an error about no field must not invent one", error.has("field"))
     }
 
@@ -64,18 +64,11 @@ class BridgeEnvelopeTest {
     }
 
     @Test
-    fun jitterBoundsReportTheValueThatBroke() {
-        val jc = assertThrows(SettingRejected::class.java) {
-            SessionController.validateSettings(Settings().apply { noizeJc = -1 })
+    fun torPortConflictsReportTheFieldThatBroke() {
+        val conflict = assertThrows(SettingRejected::class.java) {
+            SessionController.validateSettings(Settings().apply { torMode = "chain"; torBindPort = socksPort })
         }
-        assertEquals("noizeJc", jc.field)
-
-        val jmax = assertThrows(SettingRejected::class.java) {
-            SessionController.validateSettings(
-                Settings().apply { noizeJmin = 400; noizeJmax = 100 }
-            )
-        }
-        assertEquals("noizeJmax", jmax.field)
+        assertEquals("torBindPort", conflict.field)
     }
 
     @Test

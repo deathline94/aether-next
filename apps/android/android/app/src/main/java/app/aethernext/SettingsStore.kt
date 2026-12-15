@@ -4,107 +4,384 @@ import android.content.Context
 import org.json.JSONException
 import org.json.JSONObject
 
-/**
- * Every field here must be reachable from the React settings surface and read by
- * native code. Three desktop carry-overs (`startMinimized`, `enginePath`,
- * `endpointPreset`) were persisted, and `endpointPreset` even validated with a
- * user-visible rejection, while no Android code path consumed them — `resolveEngine`
- * deliberately ignored a custom path. Unknown keys in a stored payload are dropped
- * on the next save.
- */
 data class Settings(
+    // Protocol & Discovery
     var protocol: String = "masque",
-    var transport: String = "h2",
+    var transport: String = "h3",
     var scanMode: String = "balanced",
     var ipVersion: String = "v4",
-    var noize: String = "off",
-    var noizeJc: Int = 5,
-    var noizeJmin: Int = 50,
-    var noizeJmax: Int = 128,
-    var noizeIntervalMs: Int = 0,
-    var routingMode: String = "tun",
-    var socksPort: Int = 1819,
-    var httpPort: Int = 1820,
-    var launchAtLogin: Boolean = false,
+    var quickReconnect: Boolean = true,
+
+    // Peers
     var peer: String = "",
-    var quicInitialFrag: Boolean = false,
-    var quicInitialFragSize: Int = 96,
+    var h2Peer: String = "",
+    var wgPeer: String = "",
+    var goolPeer: String = "",
+    var wiwOuter: String = "",
+    var wiwInner: String = "",
+    var mimOuter: String = "",
+    var mimInner: String = "",
+
+    // Foreign exit & NAT64
+    var handshakeVia: String = "",
+    var nat64: String = "auto",
+    var exitLoc: String = "",
+    var exitLocSecs: Int = 60,
+
+    // Anti-DPI & Obfuscation
+    var noize: String = "firewall",
+    var opener: String = "auto",
+    var noQuicV2: Boolean = false,
+    var fragment: Boolean = false,
+    var fragmentSize: String = "8-16",
+    var fragmentDelay: String = "2-10",
+    var masqueSni: String = "auto",
+
+    // ECH & TLS
+    var ech: String = "",
+    var echDns: String = "",
+    var echDomain: String = "",
+    var tlsVerify: Boolean = false,
+    var insecure: Boolean = false,
+    var tlsCiphers: String = "",
+    var tls13Ciphers: String = "",
+    var tlsGroups: String = "",
+    var tlsKeyShares: String = "",
+    var tlsSigalgs: String = "",
+    var tlsCertCompression: String = "",
+    var tlsAlps: String = "",
+    var tlsTrustAnchors: String = "",
+    var tlsServerPadding: Int? = null,
+    var disableGrease: Boolean = false,
+    var enableGreaseSigalgs: Boolean = false,
+    var enableEchGrease: Boolean = false,
+    var disableOcspStapling: Boolean = false,
+    var disableSct: Boolean = false,
+    var disableSessionTicket: Boolean = false,
+    var disableExtensionPermutation: Boolean = false,
+
+    // Tor
+    var torMode: String = "off",
+    var torBindPort: Int = 1821,
+    var torHttpPort: Int? = null,
+    var torBridges: String = "auto",
+    var torCustomBridges: String = "",
+    var torRelays: String = "auto",
+    var torRelayPorts: String = "web",
+
+    // Psiphon
+    var psiphonMode: String = "off",
+    var psiphonBindPort: Int = 1822,
+    var psiphonHttpPort: Int? = null,
+    var psiphonRegion: String = "",
+    var psiphonTransport: String = "auto",
+    var psiphonCdnIps: String = "",
+    var psiphonCdnSni: String = "",
+    var psiphonCdnSets: String = "",
+    var psiphonConfigPath: String = "",
+    var psiphonServerEntriesPath: String = "",
+
+    // Routing rules & Upstream
+    var routeBlock: String = "",
+    var routeDirect: String = "",
+    var routeSniff: Boolean = true,
+    var upstream: String = "",
+
+    // Zero Trust & WARP API
+    var team: String = "",
+    var accessEmail: String = "",
+    var accessToken: String = "",
+    var accessClientId: String = "",
+    var accessClientSecret: String = "",
+    var gateway: Boolean = false,
+    var apiAddress: String = "",
+    var apiHost: String = "",
+    var apiSni: String = "",
+
+    // Local listeners & Engine tuning
+    var routingMode: String = "tun",
+    var bindHost: String = "127.0.0.1",
+    var socksPort: Int = 1819,
+    var httpProxyEnabled: Boolean = true,
+    var httpPort: Int = 1820,
+    var dns: String = "1.1.1.1,1.0.0.1",
+    var keepaliveSecs: Int = 5,
+    var noProfileRetry: Boolean = false,
+    var noDataCheck: Boolean = false,
+    var validateSecs: Int = 10,
+    var startupSecs: Int = 30,
+    var reconnectSecs: Int = 2,
+    var perfProfile: String = "auto",
+    var logLevel: String = "info",
+
+    // Android shell
+    var launchAtLogin: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("protocol", protocol)
         put("transport", transport)
         put("scanMode", scanMode)
         put("ipVersion", ipVersion)
-        put("noize", noize)
-        put("noizeJc", noizeJc)
-        put("noizeJmin", noizeJmin)
-        put("noizeJmax", noizeJmax)
-        put("noizeIntervalMs", noizeIntervalMs)
-        put("routingMode", routingMode)
-        put("socksPort", socksPort)
-        put("httpPort", httpPort)
-        put("launchAtLogin", launchAtLogin)
+        put("quickReconnect", quickReconnect)
+
         put("peer", peer)
-        put("quicInitialFrag", quicInitialFrag)
-        put("quicInitialFragSize", quicInitialFragSize)
+        put("h2Peer", h2Peer)
+        put("wgPeer", wgPeer)
+        put("goolPeer", goolPeer)
+        put("wiwOuter", wiwOuter)
+        put("wiwInner", wiwInner)
+        put("mimOuter", mimOuter)
+        put("mimInner", mimInner)
+
+        put("handshakeVia", handshakeVia)
+        put("nat64", nat64)
+        put("exitLoc", exitLoc)
+        put("exitLocSecs", exitLocSecs)
+
+        put("noize", noize)
+        put("opener", opener)
+        put("noQuicV2", noQuicV2)
+        put("fragment", fragment)
+        put("fragmentSize", fragmentSize)
+        put("fragmentDelay", fragmentDelay)
+        put("masqueSni", masqueSni)
+
+        put("ech", ech)
+        put("echDns", echDns)
+        put("echDomain", echDomain)
+        put("tlsVerify", tlsVerify)
+        put("insecure", insecure)
+        put("tlsCiphers", tlsCiphers)
+        put("tls13Ciphers", tls13Ciphers)
+        put("tlsGroups", tlsGroups)
+        put("tlsKeyShares", tlsKeyShares)
+        put("tlsSigalgs", tlsSigalgs)
+        put("tlsCertCompression", tlsCertCompression)
+        put("tlsAlps", tlsAlps)
+        put("tlsTrustAnchors", tlsTrustAnchors)
+        put("tlsServerPadding", tlsServerPadding ?: JSONObject.NULL)
+        put("disableGrease", disableGrease)
+        put("enableGreaseSigalgs", enableGreaseSigalgs)
+        put("enableEchGrease", enableEchGrease)
+        put("disableOcspStapling", disableOcspStapling)
+        put("disableSct", disableSct)
+        put("disableSessionTicket", disableSessionTicket)
+        put("disableExtensionPermutation", disableExtensionPermutation)
+
+        put("torMode", torMode)
+        put("torBindPort", torBindPort)
+        put("torHttpPort", torHttpPort ?: JSONObject.NULL)
+        put("torBridges", torBridges)
+        put("torCustomBridges", torCustomBridges)
+        put("torRelays", torRelays)
+        put("torRelayPorts", torRelayPorts)
+
+        put("psiphonMode", psiphonMode)
+        put("psiphonBindPort", psiphonBindPort)
+        put("psiphonHttpPort", psiphonHttpPort ?: JSONObject.NULL)
+        put("psiphonRegion", psiphonRegion)
+        put("psiphonTransport", psiphonTransport)
+        put("psiphonCdnIps", psiphonCdnIps)
+        put("psiphonCdnSni", psiphonCdnSni)
+        put("psiphonCdnSets", psiphonCdnSets)
+        put("psiphonConfigPath", psiphonConfigPath)
+        put("psiphonServerEntriesPath", psiphonServerEntriesPath)
+
+        put("routeBlock", routeBlock)
+        put("routeDirect", routeDirect)
+        put("routeSniff", routeSniff)
+        put("upstream", upstream)
+
+        put("team", team)
+        put("accessEmail", accessEmail)
+        put("accessToken", accessToken)
+        put("accessClientId", accessClientId)
+        put("accessClientSecret", accessClientSecret)
+        put("gateway", gateway)
+        put("apiAddress", apiAddress)
+        put("apiHost", apiHost)
+        put("apiSni", apiSni)
+
+        put("routingMode", routingMode)
+        put("bindHost", bindHost)
+        put("socksPort", socksPort)
+        put("httpProxyEnabled", httpProxyEnabled)
+        put("httpPort", httpPort)
+        put("dns", dns)
+        put("keepaliveSecs", keepaliveSecs)
+        put("noProfileRetry", noProfileRetry)
+        put("noDataCheck", noDataCheck)
+        put("validateSecs", validateSecs)
+        put("startupSecs", startupSecs)
+        put("reconnectSecs", reconnectSecs)
+        put("perfProfile", perfProfile)
+        put("logLevel", logLevel)
+        put("launchAtLogin", launchAtLogin)
     }
 
     companion object {
-        fun fromJson(o: JSONObject): Settings = Settings(
-            protocol = o.optString("protocol", "masque"),
-            transport = o.optString("transport", "h2"),
-            scanMode = o.optString("scanMode", "balanced"),
-            ipVersion = o.optString("ipVersion", "v4"),
-            noize = o.optString("noize", "off"),
-            noizeJc = o.optInt("noizeJc", 5),
-            noizeJmin = o.optInt("noizeJmin", 50),
-            noizeJmax = o.optInt("noizeJmax", 128),
-            noizeIntervalMs = o.optInt("noizeIntervalMs", 0),
-            routingMode = o.optString("routingMode", "tun"),
-            socksPort = o.optInt("socksPort", 1819),
-            httpPort = o.optInt("httpPort", 1820),
-            launchAtLogin = o.optBoolean("launchAtLogin", false),
-            peer = o.optString("peer", ""),
-            quicInitialFrag = o.optBoolean("quicInitialFrag", false),
-            quicInitialFragSize = o.optInt("quicInitialFragSize", 96),
-        )
+        private fun optIntNullable(o: JSONObject, key: String): Int? {
+            if (!o.has(key) || o.isNull(key)) return null
+            val v = o.optInt(key, -1)
+            return if (v >= 0) v else null
+        }
+
+        internal fun migrateLegacyProtocol(raw: String): String = when (raw.trim().lowercase()) {
+            "wireguard", "warp" -> "wg"
+            "wiw", "warp-in-warp" -> "gool"
+            else -> raw.trim().lowercase()
+        }
+
+        internal fun migrateLegacyScanMode(raw: String): String = when (raw.trim().lowercase()) {
+            "fast" -> "turbo"
+            "auto" -> "balanced"
+            "deep" -> "thorough"
+            "stealth", "quiet", "proven" -> "verified"
+            "verify" -> "ironclad"
+            else -> raw.trim().lowercase()
+        }
+
+        internal fun migrateLegacyNoize(raw: String): String = when (raw.trim().lowercase()) {
+            "none" -> "off"
+            "low" -> "light"
+            "default", "medium" -> "firewall"
+            "high" -> "gfw"
+            "heavy", "max", "custom" -> "aggressive"
+            else -> raw.trim().lowercase()
+        }
+
+        internal fun migrateLegacyIp(raw: String): String = when (raw.trim().lowercase()) {
+            "dual", "all" -> "both"
+            "auto", "4", "ipv4" -> "v4"
+            "6", "ipv6" -> "v6"
+            else -> raw.trim().lowercase()
+        }
+
+        fun fromJson(o: JSONObject, migrateLegacy: Boolean = false): Settings {
+            val rawProto = o.optString("protocol", "masque")
+            val rawScan = o.optString("scanMode", "balanced")
+            val rawNoize = o.optString("noize", "firewall")
+            val rawIp = o.optString("ipVersion", "v4")
+            return Settings(
+                protocol = if (migrateLegacy) migrateLegacyProtocol(rawProto) else rawProto,
+                transport = o.optString("transport", "h3").let { if (migrateLegacy && it == "auto") "h3" else it },
+                scanMode = if (migrateLegacy) migrateLegacyScanMode(rawScan) else rawScan,
+                ipVersion = if (migrateLegacy) migrateLegacyIp(rawIp) else rawIp,
+                quickReconnect = o.optBoolean("quickReconnect", true),
+
+                peer = o.optString("peer", ""),
+                h2Peer = o.optString("h2Peer", ""),
+                wgPeer = o.optString("wgPeer", ""),
+                goolPeer = o.optString("goolPeer", ""),
+                wiwOuter = o.optString("wiwOuter", ""),
+                wiwInner = o.optString("wiwInner", ""),
+                mimOuter = o.optString("mimOuter", ""),
+                mimInner = o.optString("mimInner", ""),
+
+                handshakeVia = o.optString("handshakeVia", ""),
+                nat64 = o.optString("nat64", "auto"),
+                exitLoc = o.optString("exitLoc", ""),
+                exitLocSecs = o.optInt("exitLocSecs", 60),
+
+                noize = if (migrateLegacy) migrateLegacyNoize(rawNoize) else rawNoize,
+                opener = o.optString("opener", "auto"),
+                noQuicV2 = o.optBoolean("noQuicV2", false),
+                fragment = o.optBoolean("fragment", false),
+                fragmentSize = o.optString("fragmentSize", "8-16"),
+                fragmentDelay = o.optString("fragmentDelay", "2-10"),
+                masqueSni = o.optString("masqueSni", "auto"),
+
+                ech = o.optString("ech", ""),
+                echDns = o.optString("echDns", ""),
+                echDomain = o.optString("echDomain", ""),
+                tlsVerify = o.optBoolean("tlsVerify", false),
+                insecure = o.optBoolean("insecure", false),
+                tlsCiphers = o.optString("tlsCiphers", ""),
+                tls13Ciphers = o.optString("tls13Ciphers", ""),
+                tlsGroups = o.optString("tlsGroups", ""),
+                tlsKeyShares = o.optString("tlsKeyShares", ""),
+                tlsSigalgs = o.optString("tlsSigalgs", ""),
+                tlsCertCompression = o.optString("tlsCertCompression", ""),
+                tlsAlps = o.optString("tlsAlps", ""),
+                tlsTrustAnchors = o.optString("tlsTrustAnchors", ""),
+                tlsServerPadding = optIntNullable(o, "tlsServerPadding"),
+                disableGrease = o.optBoolean("disableGrease", false),
+                enableGreaseSigalgs = o.optBoolean("enableGreaseSigalgs", false),
+                enableEchGrease = o.optBoolean("enableEchGrease", false),
+                disableOcspStapling = o.optBoolean("disableOcspStapling", false),
+                disableSct = o.optBoolean("disableSct", false),
+                disableSessionTicket = o.optBoolean("disableSessionTicket", false),
+                disableExtensionPermutation = o.optBoolean("disableExtensionPermutation", false),
+
+                torMode = o.optString("torMode", "off"),
+                torBindPort = o.optInt("torBindPort", 1821),
+                torHttpPort = optIntNullable(o, "torHttpPort"),
+                torBridges = o.optString("torBridges", "auto"),
+                torCustomBridges = o.optString("torCustomBridges", ""),
+                torRelays = o.optString("torRelays", "auto"),
+                torRelayPorts = o.optString("torRelayPorts", "web"),
+
+                psiphonMode = o.optString("psiphonMode", "off"),
+                psiphonBindPort = o.optInt("psiphonBindPort", 1822),
+                psiphonHttpPort = optIntNullable(o, "psiphonHttpPort"),
+                psiphonRegion = o.optString("psiphonRegion", ""),
+                psiphonTransport = o.optString("psiphonTransport", "auto"),
+                psiphonCdnIps = o.optString("psiphonCdnIps", ""),
+                psiphonCdnSni = o.optString("psiphonCdnSni", ""),
+                psiphonCdnSets = o.optString("psiphonCdnSets", ""),
+                psiphonConfigPath = o.optString("psiphonConfigPath", ""),
+                psiphonServerEntriesPath = o.optString("psiphonServerEntriesPath", ""),
+
+                routeBlock = o.optString("routeBlock", ""),
+                routeDirect = o.optString("routeDirect", ""),
+                routeSniff = o.optBoolean("routeSniff", true),
+                upstream = o.optString("upstream", ""),
+
+                team = o.optString("team", ""),
+                accessEmail = o.optString("accessEmail", ""),
+                accessToken = o.optString("accessToken", ""),
+                accessClientId = o.optString("accessClientId", ""),
+                accessClientSecret = o.optString("accessClientSecret", ""),
+                gateway = o.optBoolean("gateway", false),
+                apiAddress = o.optString("apiAddress", ""),
+                apiHost = o.optString("apiHost", ""),
+                apiSni = o.optString("apiSni", ""),
+
+                routingMode = o.optString("routingMode", "tun"),
+                bindHost = o.optString("bindHost", "127.0.0.1"),
+                socksPort = o.optInt("socksPort", 1819),
+                httpProxyEnabled = o.optBoolean("httpProxyEnabled", true),
+                httpPort = o.optInt("httpPort", 1820),
+                dns = o.optString("dns", "1.1.1.1,1.0.0.1"),
+                keepaliveSecs = o.optInt("keepaliveSecs", 5),
+                noProfileRetry = o.optBoolean("noProfileRetry", false),
+                noDataCheck = o.optBoolean("noDataCheck", false),
+                validateSecs = o.optInt("validateSecs", 10),
+                startupSecs = o.optInt("startupSecs", 30),
+                reconnectSecs = o.optInt("reconnectSecs", 2),
+                perfProfile = o.optString("perfProfile", "auto"),
+                logLevel = o.optString("logLevel", "info"),
+                launchAtLogin = o.optBoolean("launchAtLogin", false),
+            )
+        }
     }
 }
 
-/**
- * What the shell believes about the running session.
- *
- * Every field is a `val` on purpose (T215): a published instance is a *snapshot*,
- * handed straight to `getState()` and serialised on another thread. While these
- * were `var`s the session controller mutated them field by field, so the UI could
- * read `status="connected"` together with the previous session's `pid`, or half a
- * transition. Updates go through `SessionController.setRuntime`, which builds a
- * new value and publishes it in one volatile store.
- */
 data class RuntimeState(
     val status: String = "disconnected",
     val detail: String = "Ready",
     val pid: Int? = null,
     val endpoint: String? = null,
+    val handshakeRttMs: Int? = null,
+    val exitInfo: String? = null,
 ) {
-    /**
-     * The state payload the WebView reads — `get_state` and every `session://state`
-     * event.
-     *
-     * `settingsError` is the load-error surface item 10 asks for: `null` when the
-     * stored settings are the user's own, otherwise the object from
-     * [corruptionPayload]. It rides here rather than on the settings payload because
-     * `Settings.toJson()` is the *persisted* key set (pinned by
-     * `testPersistedKeysAreExactlyTheOnesNativeCodeReads`) and a load diagnosis is not
-     * a setting. The write side of the same story is a `validation` rejection with
-     * `field: "settings"` from `save_settings`, which is what `SettingsStore.save`
-     * throws while a corrupt blob is unresolved.
-     */
     fun toJson(): JSONObject = JSONObject().apply {
         put("status", status)
         put("detail", detail)
         if (pid != null) put("pid", pid) else put("pid", JSONObject.NULL)
         if (endpoint != null) put("endpoint", endpoint) else put("endpoint", JSONObject.NULL)
+        if (handshakeRttMs != null) put("handshakeRttMs", handshakeRttMs) else put("handshakeRttMs", JSONObject.NULL)
+        if (exitInfo != null) put("exitInfo", exitInfo) else put("exitInfo", JSONObject.NULL)
         put("settingsError", SettingsHealth.snapshot() ?: JSONObject.NULL)
     }
 }
@@ -112,37 +389,28 @@ data class RuntimeState(
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("aether_settings", Context.MODE_PRIVATE)
 
-    /** What the last [load] of *this* store found. Defaults are not a verdict. */
     @Volatile
     private var state: SettingsReadState = SettingsReadState.Missing
 
-    /**
-     * Read the user's settings.
-     *
-     * Three outcomes, and the third used to be the first one's answer: a blob that
-     * exists but cannot be honoured now stays on disk untouched, is kept as the reason
-     * [save] refuses, and is reported to the UI rather than replaced.
-     */
     fun load(): Settings {
         val raw = prefs.getString(KEY_BLOB, null)
-        val oneShotPending = !prefs.getBoolean(KEY_DEFAULTS_V102, false)
+        val migrationPending = !prefs.getBoolean(KEY_OFFICIAL_V25, false)
 
         if (raw == null) {
-            // MISSING: there is no user value to destroy, so publishing defaults is safe.
             state = SettingsReadState.Missing
             SettingsHealth.clear()
-            if (oneShotPending) {
+            if (migrationPending) {
                 val fresh = Settings()
                 prefs.edit()
                     .putString(KEY_BLOB, fresh.toJson().toString())
-                    .putBoolean(KEY_DEFAULTS_V102, true)
+                    .putBoolean(KEY_OFFICIAL_V25, true)
                     .apply()
                 return fresh
             }
             return Settings()
         }
 
-        val read = parseStored(raw)
+        val read = parseStored(raw, migrateLegacy = migrationPending)
         if (read is StoredRead.Corrupt) {
             state = SettingsReadState.Corrupt
             quarantine(raw, read)
@@ -152,31 +420,17 @@ class SettingsStore(context: Context) {
 
         val settings = (read as StoredRead.Ok).settings
         state = SettingsReadState.Healthy
-        // A successful read *is* the recovery: the quarantined blob parses and its
-        // values hold, so the write lock that corruption imposed comes off.
         recoverQuarantine()
         SettingsHealth.clear()
-        if (oneShotPending) {
-            // 1.0.2 one-shot: normalise a stored payload once, after it parsed. The
-            // same rewrite that used to run on a corrupt blob, gated on the read that
-            // makes it safe.
+        if (migrationPending) {
             prefs.edit()
                 .putString(KEY_BLOB, settings.toJson().toString())
-                .putBoolean(KEY_DEFAULTS_V102, true)
+                .putBoolean(KEY_OFFICIAL_V25, true)
                 .apply()
         }
         return settings
     }
 
-    /**
-     * Persist settings.
-     *
-     * Refused while a corrupt blob is unresolved: the whole damage this guard prevents
-     * is a save — any save, including the one `connect()` makes before it starts —
-     * writing over the bytes a user spent weeks getting right, on the strength of a
-     * parse error this side could not read. [resetCorruptSettings] is the explicit way
-     * through, and the quarantined copy survives it.
-     */
     fun save(settings: Settings) {
         if (hasUnresolvedCorruption()) {
             throw SettingRejected(
@@ -187,36 +441,31 @@ class SettingsStore(context: Context) {
             )
         }
         SessionController.validateSettings(settings)
-        prefs.edit().putString(KEY_BLOB, settings.toJson().toString()).apply()
+        prefs.edit()
+            .putString(KEY_BLOB, settings.toJson().toString())
+            .putBoolean(KEY_OFFICIAL_V25, true)
+            .apply()
     }
 
-    /** Whether a corrupt blob is still on disk, unacknowledged. */
     fun hasUnresolvedCorruption(): Boolean =
         prefs.contains(KEY_CORRUPT_RAW) && !prefs.getBoolean(KEY_CORRUPT_ACK, false)
 
     fun readState(): SettingsReadState = state
 
-    /** Whether this store's last read produced settings the user actually wrote. */
     fun settingsAreHealthy(): Boolean = state == SettingsReadState.Healthy
 
-    /**
-     * Accept that the stored blob is gone: keep the rejected bytes quarantined, clear
-     * the write refusal, and put defaults on disk.
-     *
-     * The user's side of the deal is that nothing is discarded silently — this is the
-     * only path that replaces a corrupt value, and it leaves the original readable for
-     * as long as a later corruption does not need the slot.
-     */
     fun resetCorruptSettings(): Settings {
         prefs.edit().putBoolean(KEY_CORRUPT_ACK, true).apply()
         SettingsHealth.clear()
         val defaults = Settings()
-        prefs.edit().putString(KEY_BLOB, defaults.toJson().toString()).apply()
+        prefs.edit()
+            .putString(KEY_BLOB, defaults.toJson().toString())
+            .putBoolean(KEY_OFFICIAL_V25, true)
+            .apply()
         state = SettingsReadState.Healthy
         return defaults
     }
 
-    /** The quarantined bytes, when a read was refused. Never rewritten, never truncated. */
     fun quarantinedBlob(): String? = try {
         prefs.getString(KEY_CORRUPT_RAW, null)
     } catch (_: Exception) {
@@ -225,10 +474,6 @@ class SettingsStore(context: Context) {
 
     private fun quarantine(raw: String, read: StoredRead.Corrupt) {
         try {
-            // A fresh corruption is pending again even if the last one was
-            // acknowledged, and the quarantine slot holds the bytes that are unreadable
-            // *now*: a copy the user already chose to discard with
-            // [resetCorruptSettings] is not evidence anyone can still act on.
             prefs.edit()
                 .putString(KEY_CORRUPT_RAW, raw)
                 .putString(KEY_CORRUPT_REASON, read.reason)
@@ -245,11 +490,7 @@ class SettingsStore(context: Context) {
             if (prefs.contains(KEY_CORRUPT_ACK)) prefs.edit().remove(KEY_CORRUPT_ACK).apply()
             return
         }
-        // A reset left the rejected bytes behind on purpose, and the acknowledgement is
-        // what keeps them from imposing a write lock forever. Keep both.
         if (prefs.getBoolean(KEY_CORRUPT_ACK, false)) return
-        // The blob parses now: the quarantine and the authoritative copy are the same
-        // bytes, so the pending flag and the copy can both go.
         prefs.edit()
             .remove(KEY_CORRUPT_RAW)
             .remove(KEY_CORRUPT_REASON)
@@ -258,23 +499,8 @@ class SettingsStore(context: Context) {
             .apply()
     }
 
-    /**
-     * Parse and *validate* one stored blob.
-     *
-     * Validation is the half that was missing. `Settings.fromJson` reads every field
-     * with an `opt*` default, so `{"protocol":"openvpn"}` — valid JSON, a value no
-     * surface of this app can produce — came back as a settings object with a protocol
-     * the engine will not accept, was indistinguishable from one the user had written,
-     * and a later save made it permanent. "A field the UI could never have produced" is
-     * corruption, and it is reported as such.
-     *
-     * Representation leniency is kept deliberately: `{"socksPort":"1819"}` still reads,
-     * because `optInt` coerces it to the number the user asked for and refusing a blob
-     * over a quote would lock a working device out of saving. Pinned by
-     * `aNumberStoredAsAStringStillReadsBecauseThatIsWhatJsonCoercionMeans`.
-     */
-    private fun parseStored(raw: String): StoredRead = try {
-        val settings = Settings.fromJson(JSONObject(raw))
+    private fun parseStored(raw: String, migrateLegacy: Boolean): StoredRead = try {
+        val settings = Settings.fromJson(JSONObject(raw), migrateLegacy = migrateLegacy)
         SessionController.validateSettings(settings)
         StoredRead.Ok(settings)
     } catch (e: SettingRejected) {
@@ -282,23 +508,14 @@ class SettingsStore(context: Context) {
     } catch (e: JSONException) {
         StoredRead.Corrupt("the stored settings are not readable: ${e.message ?: e.javaClass.simpleName}", null)
     } catch (e: Exception) {
-        // Anything else a blob can provoke — an OOM-shaped `JSONObject` parse, a
-        // `ClassCastException` from a field typed as a list — is also "cannot be
-        // honoured", and none of it may take the read path down with it.
         StoredRead.Corrupt(e.message ?: e.javaClass.simpleName, null)
     }
 
-    /** Monotonic-ish stamp for the report; overridable so a test can pin it. */
     private fun currentTimeMillis(): Long = System.currentTimeMillis()
 
     companion object {
-        /** The 1.0.2 one-shot. Internal so a test can prove a corrupt read leaves it pending. */
-        internal const val KEY_DEFAULTS_V102 = "defaults_v102"
-
-        /** The user's blob. Only ever written by a read that succeeded or a reset. */
+        internal const val KEY_OFFICIAL_V25 = "official_v25"
         internal const val KEY_BLOB = "json"
-
-        /** The quarantined copy, its reason, and the moment it was set aside. */
         internal const val KEY_CORRUPT_RAW = "corrupt_json"
         internal const val KEY_CORRUPT_REASON = "corrupt_reason"
         internal const val KEY_CORRUPT_AT = "corrupt_at"
@@ -308,15 +525,9 @@ class SettingsStore(context: Context) {
     }
 }
 
-/** How the persisted blob read. `Missing` and `Corrupt` must never share an answer. */
 enum class SettingsReadState {
-    /** Values the user wrote, read and validated. */
     Healthy,
-
-    /** Nothing stored yet: a fresh install, or a cleared app. */
     Missing,
-
-    /** Something is stored, and it cannot be honoured. Preserved, not replaced. */
     Corrupt,
 }
 
@@ -325,19 +536,9 @@ private sealed interface StoredRead {
     data class Corrupt(val reason: String, val field: String?) : StoredRead
 }
 
-/**
- * The process-wide view of "the user's settings are corrupt", published by
- * [SettingsStore.load] and read by [RuntimeState.toJson].
- *
- * A holder rather than a return value because the two are not in the same conversation:
- * the store that notices is built by `SessionController`, `BootReceiver` and
- * `EngineRunner` independently, and the surface that has to say it out loud is the
- * `session://state` stream. The field is a *report*, not an override — it never
- * changes the settings any caller received.
- */
 internal object SettingsHealth {
     @Volatile
-    private var report: org.json.JSONObject? = null
+    private var report: JSONObject? = null
 
     fun publish(reason: String, field: String?, atMs: Long) {
         report = corruptionPayload(reason, field, atMs)
@@ -349,32 +550,18 @@ internal object SettingsHealth {
 
     fun isCorrupt(): Boolean = report != null
 
-    /** The object to embed, or `null` when there is nothing to report. */
-    fun snapshot(): org.json.JSONObject? = report
+    fun snapshot(): JSONObject? = report
 
-    /** Reset the published report. Tests only, so a suite cannot inherit a corruption. */
     fun reset() {
         report = null
     }
 }
 
-/**
- * The frontend contract for a corrupt blob, as one object.
- *
- * `settingsError` on `session://state` / `get_state` is either `null` or:
- * `{ "state": "corrupt", "reason": <sentence>, "field": <setting name|null>,
- *    "detectedAt": <epoch ms>, "action": "reset" }`.
- *
- * `action` is the affordance the UI has to offer: the payload names *which* choice
- * resolves it (an explicit reset), because every other path is refused on purpose.
- * `field` is the setting to point the user at when there is one — `null` means the blob
- * itself could not be read, so no field is to blame.
- */
-internal fun corruptionPayload(reason: String, field: String?, atMs: Long): org.json.JSONObject =
-    org.json.JSONObject().apply {
+internal fun corruptionPayload(reason: String, field: String?, atMs: Long): JSONObject =
+    JSONObject().apply {
         put("state", "corrupt")
         put("reason", reason)
-        put("field", field ?: org.json.JSONObject.NULL)
+        put("field", field ?: JSONObject.NULL)
         put("detectedAt", atMs)
         put("action", "reset")
     }

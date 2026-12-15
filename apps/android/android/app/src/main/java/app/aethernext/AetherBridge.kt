@@ -83,10 +83,12 @@ class AetherBridge(
         "is_admin" -> session.isVpnPrepared()
         "connect" -> handleConnect(args)
         "disconnect" -> handleDisconnect()
-        "scan" -> handleScan(args)
-        "stop_scan" -> handleStopScan()
+        "get_core_info" -> session.getCoreInfo()
+        "diagnostics" -> session.diagnostics()
+        "register_identities" -> handleRegisterIdentities(args)
         "test_connection" -> handleTestConnection(args)
         "check_update" -> handleCheckUpdate(args)
+        "check_core_update" -> handleCheckCoreUpdate(args)
         "download_and_install_update" -> handleDownloadAndInstallUpdate(args)
         "app_info" -> handleAppInfo()
         "get_result" -> handleGetResult(args)
@@ -166,23 +168,15 @@ class AetherBridge(
         return JSONObject.NULL
     }
 
-    internal fun handleScan(args: JSONObject): Any {
-        val protocol = args.optString("protocol", "masque-h3")
-        val ipVersion = args.optString("ipVersion", "v4").lowercase()
-        if (ipVersion !in setOf("v4", "v6", "dual", "both")) {
-            throw SettingRejected("ipVersion", "Invalid ipVersion '$ipVersion'")
-        }
-        val concurrency = ScanLimits.clampConcurrency(args.optInt("concurrency", ScanLimits.MAX_CONCURRENCY_H3), protocol)
-        val timeoutMs = ScanLimits.clampTimeout(args.optInt("timeoutMs", 6000), protocol)
-        val noize = args.optString("noize", "off")
-        val err = session.scan(protocol, ipVersion, concurrency, timeoutMs, noize, args.optString("runId", ""))
-        if (err != null) throw BridgeError("scan_failed", err)
-        return JSONObject.NULL
+    internal fun handleRegisterIdentities(args: JSONObject): Any {
+        val which = args.optString("which", "all")
+        return session.registerIdentities(which)
     }
 
-    internal fun handleStopScan(): Any {
-        session.stopScan()
-        return JSONObject.NULL
+    internal fun handleCheckCoreUpdate(args: JSONObject): Any {
+        val port = if (args.has("httpPort") && !args.isNull("httpPort")) args.optInt("httpPort") else null
+        val useProxy = args.optBoolean("useLocalProxy", false)
+        return session.checkCoreUpdate(port, useProxy)
     }
 
     internal fun handleTestConnection(args: JSONObject): Any {
@@ -220,7 +214,7 @@ class AetherBridge(
             .put("name", "Aether Next")
             .put("version", BuildConfig.VERSION_NAME)
             .put("author", "deathline94")
-            .put("engine", "deathline94/aether-next")
+            .put("engine", "CluvexStudio/Aether")
             .put("platform", "android")
 
     companion object {
@@ -242,9 +236,10 @@ class AetherBridge(
         val ASYNC_COMMANDS: Set<String> = setOf(
             "connect",
             "disconnect",
-            "scan",
+            "register_identities",
             "test_connection",
             "check_update",
+            "check_core_update",
             "download_and_install_update",
         )
     }

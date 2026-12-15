@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
   Check,
@@ -6,50 +7,43 @@ import {
   Lock,
   Radio,
   RotateCcw,
-  Shield,
-  SlidersHorizontal,
+  Settings2,
   Wifi,
   X,
 } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import {
-  noiseIsInert,
+  CoreSettingsSections,
+  CoreUpdateSettingsRow,
+  coreReleasePageUrl,
   UpdateSettingsRow,
+  type CoreUpdateInfo,
+  type RegisterTarget,
   type UpdateInfo,
   type UpdateProgress,
 } from "@aether/ui";
 import {
+  BIND_HOST_OPTIONS,
+  BIND_HOSTS,
   IP_FAMILY_OPTIONS,
-  NOIZE_OPTIONS,
-  NOIZE_PROFILES,
-  oneOf,
-  ROUTING_MODE_OPTIONS,
   SCAN_MODE_OPTIONS,
   TRANSPORT_OPTIONS,
   TUNNEL_PROTOCOL_OPTIONS,
+  oneOf,
 } from "@aether/ui/enums";
-import type { NoizeProfile } from "@aether/ui/enums";
 import type { IpcError } from "../ipcError";
 import type { Settings } from "../types";
 import { NumberField, Segmented, Toggle } from "./ui";
 
-const ROUTING_LABELS: Record<string, string> = {
-  "system-proxy": "System Proxy (automatic)",
-  tun: "Full Device TUN (admin)",
-  "proxy-only": "Proxy Only (ports only)",
-};
-
-export function commitPath(draft: string, saved: string): string | null {
+export function commitPath(draft: string, persisted: string): string | null {
   const trimmed = draft.trim();
-  return trimmed === saved ? null : trimmed;
+  return trimmed === persisted ? null : trimmed;
 }
 
-export function noiseUiState(settings: Pick<Settings, "protocol" | "transport" | "noize">) {
-  const blocked = noiseIsInert(settings.protocol, settings.transport);
-  return { blocked, showMatrix: !blocked && settings.noize === "custom" };
-}
-
-export const noiseFieldState = noiseUiState;
+const DESKTOP_ROUTING_OPTIONS = [
+  { value: "system-proxy", label: "System Proxy (WinINET)" },
+  { value: "proxy-only", label: "Proxy Only (Local Listeners)" },
+] as const;
 
 interface SettingsTabProps {
   settings: Settings;
@@ -62,6 +56,7 @@ interface SettingsTabProps {
   dirty?: boolean;
   saveError?: IpcError | null;
   appVersion?: string;
+  coreVersion?: string | null;
   isDark?: boolean;
   onToggleTheme?: () => void;
   updateInfo?: UpdateInfo | null;
@@ -70,6 +65,12 @@ interface SettingsTabProps {
   updateCheckError?: string | null;
   onCheckUpdates?: () => void | Promise<void>;
   onInstallUpdate?: () => void | Promise<void>;
+  coreUpdateInfo?: CoreUpdateInfo | null;
+  coreUpdateChecking?: boolean;
+  coreUpdateError?: string | null;
+  onCheckCoreUpdates?: () => void | Promise<void>;
+  registerBusy?: boolean;
+  onRegisterIdentities?: (which: RegisterTarget) => Promise<string | null>;
   patchSettings: (patch: Partial<Settings>) => void;
 }
 
@@ -83,7 +84,8 @@ function SettingsTabImpl({
   saved,
   dirty = false,
   saveError,
-  appVersion = "1.3.22",
+  appVersion = "1.3.23",
+  coreVersion = null,
   isDark = false,
   onToggleTheme,
   updateInfo = null,
@@ -92,15 +94,20 @@ function SettingsTabImpl({
   updateCheckError = null,
   onCheckUpdates,
   onInstallUpdate,
+  coreUpdateInfo = null,
+  coreUpdateChecking = false,
+  coreUpdateError = null,
+  onCheckCoreUpdates,
+  registerBusy = false,
+  onRegisterIdentities,
   patchSettings,
 }: SettingsTabProps) {
-  const portsCollide = settings.httpPort === settings.socksPort;
+  const portsCollide = settings.httpProxyEnabled && settings.httpPort === settings.socksPort;
   const rejected = (field: string) => saveError?.field === field;
-  const noise = noiseUiState(settings);
   const [pathDraft, setPathDraft] = useState(settings.enginePath);
-  const [peerDraft, setPeerDraft] = useState(settings.peer);
-  useEffect(() => { setPathDraft(settings.enginePath); }, [settings.enginePath]);
-  useEffect(() => { setPeerDraft(settings.peer); }, [settings.peer]);
+  useEffect(() => {
+    setPathDraft(settings.enginePath);
+  }, [settings.enginePath]);
 
   return (
     <div className="settings-view">
@@ -109,8 +116,8 @@ function SettingsTabImpl({
           <div className="error-banner-content">
             <AlertTriangle size={16} aria-hidden="true" />
             <div>
-              <strong>Settings Hydration Failed</strong>
-              <span>Could not read settings from disk; defaults shown read-only until Retry succeeds.</span>
+              <strong>SETTINGS HYDRATION FAILED</strong>
+              <span>Could not read settings from disk; defaults are shown read-only until Retry succeeds.</span>
             </div>
           </div>
           {retrySettings && (
@@ -121,35 +128,31 @@ function SettingsTabImpl({
         </div>
       )}
 
-      {settingsLocked && (
-        <div className="tactical-lock-banner" role="status">
-          <div className="error-banner-content">
-            <Lock size={15} aria-hidden="true" />
-            <div>
-              <strong>Configuration Locked</strong>
-              <span>
-                {settingsLoaded
-                  ? "Disconnect the active tunnel to modify protocols or port bindings."
-                  : "Loading saved profile…"}
-              </span>
-            </div>
-          </div>
+      {!settingsLoaded ? (
+        <div className="locked-notice" role="status" aria-live="polite">
+          <Lock size={14} aria-hidden="true" />
+          <span>{settingsLoadError ? "Configuration locked — retry loading settings to edit" : "Loading configuration…"}</span>
         </div>
-      )}
+      ) : settingsLocked ? (
+        <div className="locked-notice" role="status" aria-live="polite">
+          <Lock size={14} aria-hidden="true" />
+          <span>Configuration locked while official Aether core is active — disconnect to modify settings</span>
+        </div>
+      ) : null}
 
       <section className="nordic-card">
         <div className="section-heading">
           <div>
-            <p className="panel-eyebrow">TRANSPORT &amp; ANTI-DPI</p>
-            <h2 className="nordic-card-title">Protocol Engine</h2>
+            <p className="panel-eyebrow">TUNNEL &amp; DISCOVERY</p>
+            <h2 className="nordic-card-title">Protocol Parameters</h2>
           </div>
-          <Wifi size={18} className="panel-head-icon" aria-hidden="true" />
+          <Radio size={18} className="panel-head-icon" aria-hidden="true" />
         </div>
 
         <div className="setting-row">
           <div>
             <strong>Carrier Protocol</strong>
-            <span>Network protocol used for Cloudflare egress</span>
+            <span>Official CluvexStudio/Aether tunnel mode (--protocol / --tor / --psiphon)</span>
           </div>
           <Segmented
             label="Carrier protocol"
@@ -164,7 +167,7 @@ function SettingsTabImpl({
           <div className="setting-row">
             <div>
               <strong>MASQUE Framing</strong>
-              <span>HTTP/2 provides TCP fallback where UDP/QUIC is throttled</span>
+              <span>HTTP/3 (QUIC) or HTTP/2 over TLS where UDP is blocked</span>
             </div>
             <Segmented
               label="MASQUE transport"
@@ -176,168 +179,30 @@ function SettingsTabImpl({
           </div>
         )}
 
-        {(settings.protocol === "masque" || settings.protocol === "mim") && settings.transport === "h3" && (
-          <div className="setting-row">
-            <div>
-              <strong>QUIC Initial Fragmentation</strong>
-              <span>Split ClientHello across two datagrams to bypass SNI inspection</span>
-            </div>
-            <Toggle
-              label="QUIC Initial fragmentation"
-              checked={settings.quicInitialFrag}
-              disabled={settingsLocked}
-              onChange={(quicInitialFrag) => patchSettings({ quicInitialFrag })}
-            />
-          </div>
-        )}
-
-        {(settings.protocol === "masque" || settings.protocol === "mim") &&
-          settings.transport === "h3" &&
-          settings.quicInitialFrag && (
-            <div className="setting-row">
-              <div>
-                <strong>Initial Fragment Length</strong>
-                <span>Bytes carried in the first ClientHello datagram (16–512)</span>
-              </div>
-              <NumberField
-                label="QUIC Initial first fragment size"
-                min={16}
-                max={512}
-                step={16}
-                suffix="B"
-                disabled={settingsLocked}
-                value={settings.quicInitialFragSize}
-                onCommit={(quicInitialFragSize) => patchSettings({ quicInitialFragSize })}
-              />
-            </div>
-          )}
-
         <div className="setting-row">
-          <div>
-            <strong>Handshake Obfuscation</strong>
-            <span>
-              {noise.blocked
-                ? "UDP junk frames do not apply to HTTP/2 TCP streams"
-                : "Pre-handshake padding to prevent active DPI fingerprinting"}
-            </span>
-          </div>
+          <label htmlFor="field-scan-mode" className="port-field-block">
+            <strong>Endpoint Scan Mode</strong>
+            <span className="field-hint">Official gateway discovery depth (--scan)</span>
+          </label>
           <select
-            disabled={settingsLocked || noise.blocked}
-            aria-label="Obfuscation noise profile"
-            className="tactical-select"
-            value={NOIZE_PROFILES.includes(settings.noize as NoizeProfile) ? settings.noize : "medium"}
-            onChange={(e) => patchSettings({ noize: oneOf(e.target.value, NOIZE_PROFILES, "medium") })}
-          >
-            {NOIZE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {noise.showMatrix && (
-          <div className="custom-noise-matrix">
-            <div className="matrix-title">
-              <SlidersHorizontal size={14} aria-hidden="true" />
-              <span>Custom Noise Parameters</span>
-            </div>
-            <div className="matrix-grid">
-              <div className="matrix-cell">
-                <label htmlFor="field-junk-packet-count">Junk Packet Count</label>
-                <NumberField
-                  id="field-junk-packet-count"
-                  label="Junk packet count"
-                  min={0}
-                  max={64}
-                  step={1}
-                  suffix="pkts"
-                  disabled={settingsLocked}
-                  value={settings.noizeJc}
-                  onCommit={(noizeJc) => patchSettings({ noizeJc })}
-                />
-              </div>
-              <div className="matrix-cell">
-                <label htmlFor="field-min-payload-size-bytes">Min Payload Size</label>
-                <NumberField
-                  id="field-min-payload-size-bytes"
-                  label="Min payload size (bytes)"
-                  min={0}
-                  max={2048}
-                  step={16}
-                  suffix="B"
-                  disabled={settingsLocked}
-                  value={settings.noizeJmin}
-                  onCommit={(noizeJmin) =>
-                    patchSettings({
-                      noizeJmin,
-                      ...(noizeJmin > settings.noizeJmax ? { noizeJmax: noizeJmin } : {}),
-                    })
-                  }
-                />
-              </div>
-              <div className="matrix-cell">
-                <label htmlFor="field-max-payload-size-bytes">Max Payload Size</label>
-                <NumberField
-                  id="field-max-payload-size-bytes"
-                  label="Max payload size (bytes)"
-                  min={0}
-                  max={2048}
-                  step={16}
-                  suffix="B"
-                  disabled={settingsLocked}
-                  value={settings.noizeJmax}
-                  onCommit={(noizeJmax) =>
-                    patchSettings({
-                      noizeJmax,
-                      ...(noizeJmax < settings.noizeJmin ? { noizeJmin: noizeJmax } : {}),
-                    })
-                  }
-                />
-              </div>
-              <div className="matrix-cell">
-                <label htmlFor="field-burst-interval-ms">Burst Interval</label>
-                <NumberField
-                  id="field-burst-interval-ms"
-                  label="Burst interval (ms)"
-                  min={0}
-                  max={5000}
-                  step={10}
-                  suffix="ms"
-                  disabled={settingsLocked}
-                  value={settings.noizeIntervalMs}
-                  onCommit={(noizeIntervalMs) => patchSettings({ noizeIntervalMs })}
-                />
-              </div>
-            </div>
-          </div>
-        )}
-      </section>
-
-      <section className="nordic-card">
-        <div className="section-heading">
-          <div>
-            <p className="panel-eyebrow">ENDPOINT DISCOVERY</p>
-            <h2 className="nordic-card-title">Scanner &amp; Pinned Peer</h2>
-          </div>
-          <Radio size={18} className="panel-head-icon" aria-hidden="true" />
-        </div>
-
-        <div className="setting-row">
-          <div>
-            <strong>Probe Velocity Profile</strong>
-            <span>Concurrency and probe depth during edge selection</span>
-          </div>
-          <select
+            id="field-scan-mode"
             disabled={settingsLocked}
-            aria-label="Scan mode"
+            aria-label="Endpoint scan mode"
             className="tactical-select"
-            value={SCAN_MODE_OPTIONS.some((o) => o.value === settings.scanMode) ? settings.scanMode : "balanced"}
-            onChange={(e) => patchSettings({ scanMode: e.target.value as Settings["scanMode"] })}
+            value={settings.scanMode}
+            onChange={(e) =>
+              patchSettings({
+                scanMode: oneOf(
+                  e.target.value,
+                  ["turbo", "balanced", "thorough", "verified", "ironclad"] as const,
+                  "balanced",
+                ),
+              })
+            }
           >
-            {SCAN_MODE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
+            {SCAN_MODE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
               </option>
             ))}
           </select>
@@ -345,11 +210,11 @@ function SettingsTabImpl({
 
         <div className="setting-row">
           <div>
-            <strong>IP Pool Family</strong>
-            <span>Address families probed when discovering endpoints</span>
+            <strong>IP Address Family</strong>
+            <span>Cloudflare edge candidate IP pool (--ip)</span>
           </div>
           <Segmented
-            label="IP version"
+            label="IP pool family"
             disabled={settingsLocked}
             value={settings.ipVersion}
             options={IP_FAMILY_OPTIONS}
@@ -359,73 +224,47 @@ function SettingsTabImpl({
 
         <div className="setting-row">
           <div>
-            <strong>Pinned Endpoint</strong>
-            <span>Optional fixed IP:port override (leave blank for automatic selection)</span>
+            <strong>Quick Reconnect Cache</strong>
+            <span>Try the last working gateway first on reconnect (--quick-reconnect)</span>
           </div>
-          <div className="tactical-input-wrapper">
-            <input
-              disabled={settingsLocked}
-              aria-label="Pinned endpoint"
-              placeholder="Auto-select best edge"
-              className="tactical-text-input font-mono"
-              value={peerDraft}
-              onChange={(e) => setPeerDraft(e.target.value)}
-              onBlur={() => {
-                const next = commitPath(peerDraft, settings.peer);
-                if (next !== null) patchSettings({ peer: next });
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== "Enter") return;
-                const next = commitPath(peerDraft, settings.peer);
-                if (next !== null) patchSettings({ peer: next });
-              }}
-            />
-          </div>
+          <Toggle
+            label="Quick reconnect cache"
+            checked={settings.quickReconnect}
+            disabled={settingsLocked}
+            onChange={(quickReconnect) => patchSettings({ quickReconnect })}
+          />
         </div>
       </section>
 
       <section className="nordic-card">
         <div className="section-heading">
           <div>
-            <p className="panel-eyebrow">WINDOWS INTEGRATION</p>
-            <h2 className="nordic-card-title">Routing &amp; Startup</h2>
+            <p className="panel-eyebrow">ROUTING &amp; SHELL</p>
+            <h2 className="nordic-card-title">System Routing &amp; Listeners</h2>
           </div>
-          <Shield size={18} className="panel-head-icon" aria-hidden="true" />
+          <Wifi size={18} className="panel-head-icon" aria-hidden="true" />
         </div>
 
         <div className="setting-row">
-          <div>
-            <strong>Dark Mode</strong>
-            <span>Switch between Nordic Mist light and dark slate surfaces</span>
-          </div>
-          <Toggle
-            label="Dark mode"
-            checked={isDark}
-            onChange={() => onToggleTheme?.()}
-          />
-        </div>
-
-        <div className="setting-row">
-          <div>
+          <label htmlFor="field-routing-mode" className="port-field-block">
             <strong>Routing Mode</strong>
-            <span>
-              {settings.routingMode === "system-proxy"
-                ? "Configures Windows system proxy for browsers and standard apps"
-                : settings.routingMode === "tun"
-                  ? "Routes all device packets through WinTUN (requires Administrator)"
-                  : "Opens local proxy listeners without touching Windows system proxy"}
-            </span>
-          </div>
+            <span className="field-hint">Configure Windows System Proxy (WinINET) or local ports only</span>
+          </label>
           <select
+            id="field-routing-mode"
             disabled={settingsLocked}
             aria-label="Routing mode"
             className="tactical-select"
-            value={settings.routingMode}
-            onChange={(e) => patchSettings({ routingMode: e.target.value as Settings["routingMode"] })}
+            value={settings.routingMode === "proxy-only" ? "proxy-only" : "system-proxy"}
+            onChange={(e) =>
+              patchSettings({
+                routingMode: oneOf(e.target.value, ["system-proxy", "proxy-only"] as const, "system-proxy"),
+              })
+            }
           >
-            {ROUTING_MODE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {ROUTING_LABELS[option.value] ?? option.label}
+            {DESKTOP_ROUTING_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
               </option>
             ))}
           </select>
@@ -433,58 +272,51 @@ function SettingsTabImpl({
 
         <div className="setting-row">
           <div>
-            <strong>Launch at Login</strong>
-            <span>Start Aether Next automatically when signing into Windows</span>
+            <strong>Listener Bind Host</strong>
+            <span>Loopback only (127.0.0.1) or all interfaces for LAN sharing (0.0.0.0)</span>
           </div>
-          <Toggle
-            label="Launch at login"
-            checked={settings.launchAtLogin}
+          <Segmented
+            label="Listener bind host"
             disabled={settingsLocked}
-            onChange={(launchAtLogin) => patchSettings({ launchAtLogin })}
+            value={settings.bindHost}
+            options={BIND_HOST_OPTIONS}
+            onChange={(bindHost) => patchSettings({ bindHost: oneOf(bindHost, BIND_HOSTS, "127.0.0.1") })}
           />
         </div>
 
         <div className="setting-row">
           <div>
-            <strong>Start Minimized to Tray</strong>
-            <span>Open directly to the system tray on startup</span>
+            <strong>Enable HTTP Proxy Listener</strong>
+            <span>Expose local HTTP/HTTPS CONNECT listener alongside SOCKS5 (--http-proxy)</span>
           </div>
           <Toggle
-            label="Start minimized"
-            checked={settings.startMinimized}
+            label="Enable HTTP proxy listener"
+            checked={settings.httpProxyEnabled}
             disabled={settingsLocked}
-            onChange={(startMinimized) => patchSettings({ startMinimized })}
+            onChange={(httpProxyEnabled) => patchSettings({ httpProxyEnabled })}
           />
-        </div>
-      </section>
-
-      <section className="nordic-card">
-        <div className="section-heading">
-          <div>
-            <p className="panel-eyebrow">LOCAL PORTS &amp; ENGINE</p>
-            <h2 className="nordic-card-title">Proxy Bindings</h2>
-          </div>
-          <HardDrive size={18} className="panel-head-icon" aria-hidden="true" />
         </div>
 
         <div className="setting-row input-row">
-          <div className="port-field-block">
-            <label htmlFor="field-http-proxy-port">
-              <strong>HTTP Proxy Port</strong>
-              <span className="field-hint">1024–65535</span>
-            </label>
-            <NumberField
-              id="field-http-proxy-port"
-              label="HTTP proxy port"
-              min={1024}
-              max={65535}
-              step={1}
-              disabled={settingsLocked}
-              value={settings.httpPort}
-              invalid={rejected("httpPort")}
-              onCommit={(httpPort) => patchSettings({ httpPort })}
-            />
-          </div>
+          {settings.httpProxyEnabled && (
+            <div className="port-field-block">
+              <label htmlFor="field-http-proxy-port">
+                <strong>HTTP Proxy Port</strong>
+                <span className="field-hint">1024–65535</span>
+              </label>
+              <NumberField
+                id="field-http-proxy-port"
+                label="HTTP proxy port"
+                min={1024}
+                max={65535}
+                step={1}
+                disabled={settingsLocked}
+                value={settings.httpPort}
+                invalid={rejected("httpPort")}
+                onCommit={(httpPort) => patchSettings({ httpPort })}
+              />
+            </div>
+          )}
           <div className="port-field-block">
             <label htmlFor="field-socks5-proxy-port">
               <strong>SOCKS5 Proxy Port</strong>
@@ -510,18 +342,65 @@ function SettingsTabImpl({
             <span>HTTP and SOCKS5 ports cannot share port {settings.httpPort}.</span>
           </div>
         )}
+      </section>
+
+      <section className="nordic-card">
+        <div className="section-heading">
+          <div>
+            <p className="panel-eyebrow">DESKTOP SHELL</p>
+            <h2 className="nordic-card-title">Appearance, Startup &amp; Binary</h2>
+          </div>
+          <Settings2 size={18} className="panel-head-icon" aria-hidden="true" />
+        </div>
+
+        {onToggleTheme && (
+          <div className="setting-row">
+            <div>
+              <strong>Dark Appearance</strong>
+              <span>Nordic Slate dark surface</span>
+            </div>
+            <Toggle label="Dark theme" checked={isDark} onChange={onToggleTheme} />
+          </div>
+        )}
 
         <div className="setting-row">
           <div>
-            <strong>Engine Binary Path</strong>
-            <span>Optional path to aether.exe (blank uses the bundled verified binary)</span>
+            <strong>Launch at Windows Sign-In</strong>
+            <span>Start Aether Next automatically when you sign in</span>
           </div>
+          <Toggle
+            label="Launch at Windows sign-in"
+            checked={settings.launchAtLogin}
+            disabled={settingsLocked}
+            onChange={(launchAtLogin) => patchSettings({ launchAtLogin })}
+          />
+        </div>
+
+        <div className="setting-row">
+          <div>
+            <strong>Start Minimized to Tray</strong>
+            <span>Keep window hidden on startup until opened from the system tray</span>
+          </div>
+          <Toggle
+            label="Start minimized to tray"
+            checked={settings.startMinimized}
+            disabled={settingsLocked}
+            onChange={(startMinimized) => patchSettings({ startMinimized })}
+          />
+        </div>
+
+        <div className="setting-row">
+          <label htmlFor="field-engine-path" className="port-field-block">
+            <strong>Official Core Path Override</strong>
+            <span className="field-hint">Optional path to aether.exe (blank uses bundled v2.5.0)</span>
+          </label>
           <div className="tactical-input-wrapper">
             <FolderGit2 size={15} className="input-affix-icon" aria-hidden="true" />
             <input
+              id="field-engine-path"
               disabled={settingsLocked}
               aria-label="Engine path"
-              placeholder="Auto-detect bundled binary"
+              placeholder="Bundled official binary"
               className="tactical-text-input"
               value={pathDraft}
               onChange={(e) => setPathDraft(e.target.value)}
@@ -537,6 +416,25 @@ function SettingsTabImpl({
             />
           </div>
         </div>
+      </section>
+
+      <CoreSettingsSections
+        settings={settings}
+        settingsLocked={settingsLocked}
+        rejected={rejected}
+        registerBusy={registerBusy}
+        onRegisterIdentities={onRegisterIdentities}
+        patchSettings={patchSettings}
+      />
+
+      <section className="nordic-card">
+        <div className="section-heading">
+          <div>
+            <p className="panel-eyebrow">UPDATES</p>
+            <h2 className="nordic-card-title">GUI &amp; Official Core Version</h2>
+          </div>
+          <HardDrive size={18} className="panel-head-icon" aria-hidden="true" />
+        </div>
 
         {onCheckUpdates && (
           <UpdateSettingsRow
@@ -547,6 +445,17 @@ function SettingsTabImpl({
             updateCheckError={updateCheckError}
             onCheck={onCheckUpdates}
             onInstall={onInstallUpdate}
+          />
+        )}
+
+        {onCheckCoreUpdates && (
+          <CoreUpdateSettingsRow
+            coreVersion={coreVersion}
+            coreUpdateInfo={coreUpdateInfo}
+            coreUpdateChecking={coreUpdateChecking}
+            coreUpdateError={coreUpdateError}
+            onCheck={onCheckCoreUpdates}
+            onOpenRelease={(url) => void invoke("plugin:opener|open_url", { url: coreReleasePageUrl(url) })}
           />
         )}
       </section>

@@ -1,10 +1,13 @@
 import { ChevronRight, CircleAlert, WifiOff, X } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import {
+  CoreUpdateBanner,
+  coreReleasePageUrl,
   formatThroughputRate,
   formatUptimeClock,
   InlineUpdateBanner,
   noiseIsInert,
+  type CoreUpdateInfo,
   type SessionStats,
   type UpdateInfo,
   type UpdateProgress,
@@ -85,12 +88,16 @@ interface ConnectionTabProps {
   online?: boolean;
   testResult: TestOutcome | null;
   appVersion?: string;
+  coreVersion?: string | null;
+  coreAvailable?: boolean;
   isDark?: boolean;
   onToggleTheme?: () => void;
   updateInfo?: UpdateInfo | null;
   updateProgress?: UpdateProgress | null;
   installUpdate?: () => void | Promise<void>;
   dismissUpdate?: () => void;
+  coreUpdateInfo?: CoreUpdateInfo | null;
+  dismissCoreUpdate?: () => void;
   toggleConnection: () => void;
   patchSettings: (patch: Partial<Settings>) => void;
   runTest: () => void;
@@ -110,12 +117,16 @@ function ConnectionTabImpl({
   settingsLoaded,
   online = true,
   testResult,
+  coreVersion = null,
+  coreAvailable = true,
   isDark = false,
   onToggleTheme,
   updateInfo = null,
   updateProgress = null,
   installUpdate,
   dismissUpdate,
+  coreUpdateInfo = null,
+  dismissCoreUpdate,
   toggleConnection,
   patchSettings,
   runTest,
@@ -125,10 +136,10 @@ function ConnectionTabImpl({
   const [openSheet, setOpenSheet] = useState<SheetKind>(null);
   const activeChoice = matchProtocolChoice(settings.protocol, settings.transport);
   const test = connectionTestCopy(connected, testBusy);
-  const latencyLabel = roundTripLabel(testResult?.latencyMs);
+  const rttDisplay = roundTripLabel(testResult?.latencyMs ?? runtime.handshakeRttMs);
   const badgeText =
-    latencyLabel !== "not measured"
-      ? latencyLabel
+    rttDisplay !== "not measured"
+      ? rttDisplay
       : connected
         ? "Connected"
         : running
@@ -140,10 +151,11 @@ function ConnectionTabImpl({
   const routingShortLabel = nordicRoutingSummary(settings.routingMode, "android");
   const noiseBlocked = noiseIsInert(settings.protocol, settings.transport);
   const noiseShortLabel = noiseBlocked
-    ? "Off (TCP H2)"
+    ? "Off (not used)"
     : settings.noize === "off"
       ? "Off"
       : settings.noize.charAt(0).toUpperCase() + settings.noize.slice(1);
+  const listenHost = settings.bindHost || "127.0.0.1";
 
   useEffect(() => {
     if (!openSheet) return;
@@ -165,11 +177,28 @@ function ConnectionTabImpl({
         </div>
       )}
 
+      {!coreAvailable && (
+        <div className="error-banner" role="alert">
+          <div className="error-banner-content">
+            <CircleAlert size={16} aria-hidden="true" />
+            <span>
+              Official <code>libaether.so</code> binary missing from APK. Run stage-engine before building.
+            </span>
+          </div>
+        </div>
+      )}
+
       <InlineUpdateBanner
         updateInfo={updateInfo}
         updateProgress={updateProgress}
         onInstall={updateInfo?.assetUrl && installUpdate ? installUpdate : undefined}
         onDismiss={dismissUpdate}
+      />
+
+      <CoreUpdateBanner
+        coreUpdateInfo={coreUpdateInfo}
+        onOpenRelease={(url) => window.open(coreReleasePageUrl(url), "_blank", "noopener,noreferrer")}
+        onDismiss={dismissCoreUpdate}
       />
 
       {runtime.status === "error" && (
@@ -231,15 +260,17 @@ function ConnectionTabImpl({
         </header>
 
         <div className="mobile-hero-center">
-          <h2 className="mobile-hero-title">{nordicHeroHeadline(runtime.status, settings.routingMode, PLATFORM.canSetSystemProxy)}</h2>
+          <h2 className="mobile-hero-title">
+            {nordicHeroHeadline(runtime.status, settings.routingMode, PLATFORM.canSetSystemProxy)}
+          </h2>
           <p className="mobile-hero-subtitle" aria-live="polite">
             {connected
               ? settings.routingMode === "tun"
-                ? `${runtime.endpoint ?? "Cloudflare Edge"} · Every app routed (${activeChoice.title})`
-                : `${runtime.endpoint ?? "127.0.0.1"} · Local proxy ports only (${activeChoice.title})`
+                ? `${runtime.endpoint ?? "Cloudflare Edge"} · Every app routed (${activeChoice.title})${runtime.exitInfo ? ` · Exit: ${runtime.exitInfo}` : ""}`
+                : `${runtime.endpoint ?? listenHost} · Local proxy ports only (${activeChoice.title})${runtime.exitInfo ? ` · Exit: ${runtime.exitInfo}` : ""}`
               : running || runtime.status === "error"
                 ? runtime.detail
-                : `${activeChoice.title} · ${START_HINT}`}
+                : `${activeChoice.title}${coreVersion ? ` · Core v${coreVersion}` : ""} · ${START_HINT}`}
           </p>
 
           <button
@@ -267,7 +298,7 @@ function ConnectionTabImpl({
             type="button"
             className="text-action-btn"
             onClick={runTest}
-            disabled={testBusy || busy || !connected}
+            disabled={testBusy || busy || !connected || !settings.httpProxyEnabled}
           >
             {testBusy ? "Testing…" : connected ? "Test route" : test.button}
           </button>
@@ -317,15 +348,92 @@ function ConnectionTabImpl({
         <div className="grouped-row-static">
           <span className="grouped-row-label">Local SOCKS5</span>
           <div className="grouped-row-copy">
-            <code className="font-mono tabular-nums">127.0.0.1:{settings.socksPort}</code>
+            <code className="font-mono tabular-nums">{listenHost}:{settings.socksPort}</code>
             <CopyButton
-              value={`127.0.0.1:${settings.socksPort}`}
+              value={`${listenHost}:${settings.socksPort}`}
               label="Copy SOCKS5 proxy address"
               text="Copy"
               onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
             />
           </div>
         </div>
+
+        {settings.httpProxyEnabled && (
+          <div className="grouped-row-static">
+            <span className="grouped-row-label">Local HTTP</span>
+            <div className="grouped-row-copy">
+              <code className="font-mono tabular-nums">{listenHost}:{settings.httpPort}</code>
+              <CopyButton
+                value={`${listenHost}:${settings.httpPort}`}
+                label="Copy HTTP proxy address"
+                text="Copy"
+                onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+              />
+            </div>
+          </div>
+        )}
+
+        {settings.torMode === "chain" && settings.protocol !== "tor-only" && (
+          <>
+            <div className="grouped-row-static">
+              <span className="grouped-row-label">Tor SOCKS5</span>
+              <div className="grouped-row-copy">
+                <code className="font-mono tabular-nums">{listenHost}:{settings.torBindPort}</code>
+                <CopyButton
+                  value={`${listenHost}:${settings.torBindPort}`}
+                  label="Copy Tor SOCKS5 proxy address"
+                  text="Copy"
+                  onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                />
+              </div>
+            </div>
+            {settings.torHttpPort !== null && (
+              <div className="grouped-row-static">
+                <span className="grouped-row-label">Tor HTTP</span>
+                <div className="grouped-row-copy">
+                  <code className="font-mono tabular-nums">{listenHost}:{settings.torHttpPort}</code>
+                  <CopyButton
+                    value={`${listenHost}:${settings.torHttpPort}`}
+                    label="Copy Tor HTTP proxy address"
+                    text="Copy"
+                    onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                  />
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {settings.psiphonMode === "chain" && settings.protocol !== "psiphon-only" && (
+          <>
+            <div className="grouped-row-static">
+              <span className="grouped-row-label">Psiphon SOCKS5</span>
+              <div className="grouped-row-copy">
+                <code className="font-mono tabular-nums">{listenHost}:{settings.psiphonBindPort}</code>
+                <CopyButton
+                  value={`${listenHost}:${settings.psiphonBindPort}`}
+                  label="Copy Psiphon SOCKS5 proxy address"
+                  text="Copy"
+                  onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                />
+              </div>
+            </div>
+            {settings.psiphonHttpPort !== null && (
+              <div className="grouped-row-static">
+                <span className="grouped-row-label">Psiphon HTTP</span>
+                <div className="grouped-row-copy">
+                  <code className="font-mono tabular-nums">{listenHost}:{settings.psiphonHttpPort}</code>
+                  <CopyButton
+                    value={`${listenHost}:${settings.psiphonHttpPort}`}
+                    label="Copy Psiphon HTTP proxy address"
+                    text="Copy"
+                    onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                  />
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </section>
 
       <QuickPickSheet

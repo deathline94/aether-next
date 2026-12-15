@@ -1,14 +1,10 @@
-//! The engine-event mirror and its dispatch.
-//!
-//! One place decides what a line from the engine means for the UI: the structured
-//! `AETHER_EVENT` payload for every state the shell acts on, the log level for
-//! the activity stream, and prose only where the wording *is* the payload (a
-//! failed probe reported inside a session that is still alive).
-use crate::settings::{RoutingMode, Settings};
-use crate::state::{emit_log, emit_state, AppState};
-use crate::supervision::{cleanup_routing, mark_connected};
-use serde::{Deserialize, Serialize};
+//! Official `CluvexStudio/Aether` stdout/stderr log & stats parser.
+use crate::settings::{Protocol, Settings};
+use crate::state::{emit_log, AppState};
+use crate::supervision::mark_connected;
+use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Serialize)]
@@ -21,280 +17,225 @@ pub(crate) struct StatsEvent {
     pub(crate) uptime_secs: u64,
 }
 
-/// Mirror of the engine's `session_event::SessionEvent`
-/// (`aether/src/session_event.rs`), deserialised rather than probed field by
-/// field.
-///
-/// The shell cannot depend on the engine crate -- that would drag `boring-sys`
-/// into the GUI build -- so this is a copy, and the copy is what makes a new or
-/// malformed variant visible: the old `Value` + `match ty` shape fell through to
-/// `_ => {}`, which meant the engine adding an event was indistinguishable from
-/// the shell ignoring it. An unparseable line is counted and reported instead.
-/// Most fields are read by only one arm; the mirror declares the whole engine
-/// shape on purpose, because the value of the type is that an unrecognised or
-/// malformed payload cannot slip past unnoticed.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-#[allow(dead_code)]
-pub(crate) enum EngineEvent {
-    IdentityReady {
-        device_id: String,
-        ipv4: String,
-    },
-    EndpointSelected {
-        addr: String,
-        protocol: String,
-        #[serde(default)]
-        rtt_ms: Option<f64>,
-    },
-    ProxyReady {
-        socks: String,
-        http: String,
-    },
-    TunnelReady {
-        transport: String,
-    },
-    TunReady,
-    Connected {
-        detail: String,
-    },
-    Stats {
-        up_bps: u64,
-        down_bps: u64,
-        up_bytes: u64,
-        down_bytes: u64,
-        uptime_secs: u64,
-    },
-    Error {
-        message: String,
-    },
-    Heartbeat {
-        seq: u64,
-        phase: String,
-    },
-    ScanStart {
-        mode: String,
-        total: usize,
-        concurrency: usize,
-    },
-    ScanProgress {
-        scanned: usize,
-        total: usize,
-        working: usize,
-    },
-    ScanHit {
-        addr: String,
-        rtt: String,
-        rtt_ms: f64,
-        protocol: String,
-    },
-    ScanDone {
-        addr: String,
-        rtt: String,
-        protocol: String,
-        #[serde(default)]
-        best_rtt_ms: Option<f64>,
-    },
+fn parse_byte_size(num_str: &str, unit: &str) -> Option<u64> {
+    let val: f64 = num_str.parse().ok()?;
+    let mult: f64 = match unit {
+        "B" => 1.0,
+        "KiB" => 1024.0,
+        "MiB" => 1024.0 * 1024.0,
+        "GiB" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    Some((val * mult).round().max(0.0) as u64)
 }
 
-/// Number of engine event lines that did not parse. Reported with the first
-/// offending payload so a contract drift is noticed on the day it happens.
-static MALFORMED_ENGINE_EVENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn parse_uptime_secs(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let (days, clock) = if let Some((d, rest)) = trimmed.split_once("d ") {
+        (d.trim().parse::<u64>().ok()?, rest.trim())
+    } else {
+        (0, trimmed)
+    };
+    let parts: Vec<&str> = clock.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h: u64 = parts[0].parse().ok()?;
+    let m: u64 = parts[1].parse().ok()?;
+    let s: u64 = parts[2].parse().ok()?;
+    Some(days * 86_400 + h * 3600 + m * 60 + s)
+}
 
-pub(crate) fn note_malformed_event(app: &AppHandle, detail: String) {
-    let n = MALFORMED_ENGINE_EVENTS.fetch_add(1, Ordering::Relaxed) + 1;
-    // Loud once, then every 50th: the count is the point, not the volume.
-    if n == 1 || n.is_multiple_of(50) {
-        emit_log(
-            app,
-            format!("Ignored {n} malformed engine event(s); latest: {detail}"),
-        );
+/// Parse `[=] up <val> <unit> down <val> <unit> uptime [<d>d ]<hh>:<mm>:<ss>`
+pub fn parse_upstream_stats(line: &str) -> Option<(u64, u64, u64)> {
+    let body = line.split("[=] up ").nth(1)?;
+    let (up_part, rest) = body.split_once(" down ")?;
+    let (down_part, uptime_part) = rest.split_once(" uptime ")?;
+    let mut up_tokens = up_part.split_whitespace();
+    let up_bytes = parse_byte_size(up_tokens.next()?, up_tokens.next()?)?;
+    let mut down_tokens = down_part.split_whitespace();
+    let down_bytes = parse_byte_size(down_tokens.next()?, down_tokens.next()?)?;
+    let uptime_secs = parse_uptime_secs(uptime_part)?;
+    Some((up_bytes, down_bytes, uptime_secs))
+}
+
+/// Parse Rust `Duration` debug output (`42.5ms`, `1.23s`, `850µs`, `850us`) into ms.
+pub fn parse_duration_ms(raw: &str) -> Option<u32> {
+    let s = raw.trim().trim_end_matches(')');
+    if let Some(v) = s.strip_suffix("ms") {
+        return v.trim().parse::<f64>().ok().map(|n| n.round().max(1.0) as u32);
+    }
+    if let Some(v) = s.strip_suffix("µs").or_else(|| s.strip_suffix("us")) {
+        return v
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|n| (n / 1000.0).round().max(1.0) as u32);
+    }
+    if let Some(v) = s.strip_suffix('s') {
+        return v
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|n| (n * 1000.0).round().max(1.0) as u32);
+    }
+    None
+}
+
+/// Parse selected endpoint and optional RTT from official core log lines.
+pub fn parse_selected_endpoint(line: &str) -> Option<(String, Option<u32>)> {
+    for prefix in [
+        "[+] selected MASQUE gateway ",
+        "[+] selected WireGuard endpoint ",
+    ] {
+        if let Some(rest) = line.split(prefix).nth(1) {
+            if let Some((addr, rtt_part)) = rest.split_once(" (rtt ") {
+                let rtt_ms = rtt_part.split(')').next().and_then(parse_duration_ms);
+                return Some((addr.trim().to_string(), rtt_ms));
+            }
+            if let Some(addr) = rest.split_whitespace().next() {
+                return Some((addr.to_string(), None));
+            }
+        }
+    }
+    if let Some(rest) = line.split("[+] using cloudflare edge ").nth(1) {
+        if let Some(addr) = rest.split_whitespace().next() {
+            return Some((addr.to_string(), None));
+        }
+    }
+    if let Some(rest) = line.split("[+] using forced peer ").nth(1) {
+        if let Some(addr) = rest.split_whitespace().next() {
+            return Some((addr.to_string(), None));
+        }
+    }
+    None
+}
+
+pub fn parse_exit_info(line: &str) -> Option<String> {
+    let (_, after_plus) = line.split_once("[+] ")?;
+    let (label, desc) = after_plus.split_once(" exit: ")?;
+    if !label.is_empty() && !desc.trim().is_empty() {
+        return Some(desc.trim().to_string());
+    }
+    None
+}
+
+pub fn is_tunnel_ready_line(line: &str, protocol: Protocol) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("masque tunnel validated")
+        || lower.contains("[h2] tunnel validated")
+        || lower.contains("wireguard tunnel validated")
+        || lower.contains("[+] gool ready:")
+        || lower.contains("[+] masque-in-masque ready:")
+    {
+        return true;
+    }
+    match protocol {
+        Protocol::TorOnly => lower.contains("[+] tor is ready;"),
+        Protocol::PsiphonOnly => lower.contains("[+] psiphon is ready;"),
+        _ => false,
     }
 }
 
-/// Prefer structured `AETHER_EVENT {...}` lines; fall back to log markers.
 pub(crate) fn handle_engine_line(
     app: &AppHandle,
     line: &str,
     settings: &Settings,
     socks_seen: &AtomicBool,
     tunnel_seen: &AtomicBool,
-    tun_seen: &AtomicBool,
 ) {
-    let want_tun = settings.routing_mode == RoutingMode::Tun;
-    if let Some(json) = line.split("AETHER_EVENT ").nth(1) {
-        match serde_json::from_str::<EngineEvent>(json.trim()) {
-            Ok(event) => match event {
-                EngineEvent::EndpointSelected { addr, rtt_ms, .. } => {
-                    let state = app.state::<AppState>();
-                    if let Some(ms) = rtt_ms.map(|r| r.round().max(0.0) as u32) {
-                        *state.handshake_rtt_ms.lock() = Some(ms);
-                    }
-                    let mut rt = state.runtime.lock();
-                    rt.endpoint = Some(addr.to_string());
-                    rt.handshake_rtt_ms = *state.handshake_rtt_ms.lock();
-                    let snap = rt.clone();
-                    drop(rt);
-                    let _ = app.emit("session://state", snap);
-                }
-                EngineEvent::Heartbeat { phase, .. } => {
-                    // Only the phase is kept: a pulse resets the stall timer.
-                    let state = app.state::<AppState>();
-                    *state.last_beat.lock() = Some((phase, std::time::Instant::now()));
-                }
-                EngineEvent::ProxyReady { .. } => {
-                    socks_seen.store(true, Ordering::SeqCst);
-                }
-                EngineEvent::TunnelReady { .. } => {
-                    tunnel_seen.store(true, Ordering::SeqCst);
-                }
-                EngineEvent::TunReady => {
-                    tun_seen.store(true, Ordering::SeqCst);
-                    // Full-system path: TUN up implies kernel bridge is usable.
-                    tunnel_seen.store(true, Ordering::SeqCst);
-                }
-                EngineEvent::Connected { .. } => {
-                    // Crypto + proxies only. Never treat as TUN-ready (false "connected"
-                    // when WinTUN routes are still missing).
-                    socks_seen.store(true, Ordering::SeqCst);
-                    tunnel_seen.store(true, Ordering::SeqCst);
-                }
-                EngineEvent::Stats {
-                    up_bps,
-                    down_bps,
-                    up_bytes,
-                    down_bytes,
-                    uptime_secs,
-                } => {
-                    let _ = app.emit(
-                        "session://stats",
-                        StatsEvent {
-                            up_bps,
-                            down_bps,
-                            up_bytes,
-                            down_bytes,
-                            uptime_secs,
-                        },
-                    );
-                }
-                EngineEvent::Error { message } => {
-                    let msg = message;
-                    emit_log(app, format!("engine error: {msg}"));
-                    let state = app.state::<AppState>();
-                    let endpoint = state.runtime.lock().endpoint.clone();
+    let state = app.state::<AppState>();
 
-                    // Reset readiness flags and stamps so falling out of this match cannot
-                    // ever call `mark_connected` on a dead session (or leave stale stats).
-                    socks_seen.store(false, Ordering::SeqCst);
-                    tunnel_seen.store(false, Ordering::SeqCst);
-                    tun_seen.store(false, Ordering::SeqCst);
-                    state.generation.fetch_add(1, Ordering::SeqCst);
-                    state.connecting.store(false, Ordering::SeqCst);
-                    *state.connect_since.lock() = None;
-                    *state.session_origin.lock() = None;
-                    *state.last_beat.lock() = None;
-
-                    // 1) Paint the banner (also clears handshake_rtt_ms & emits zero stats).
-                    emit_state(app, &state, "error", &msg, None, endpoint);
-
-                    // 2) Tear the session down off the `operation` lock where possible: ask
-                    //    the child cleanly first with a brief grace wait so TUN routes tear
-                    //    down before falling back to kill().
-                    let child = state.child.lock().take();
-                    if let Some(mut child) = child {
-                        if let Some(mut stdin) = child.stdin.take() {
-                            use std::io::Write;
-                            let _ = stdin.write_all(b"shutdown\n");
-                            let _ = stdin.flush();
-                        }
-                        let deadline =
-                            std::time::Instant::now() + std::time::Duration::from_secs(2);
-                        loop {
-                            match child.try_wait() {
-                                Ok(Some(_)) => break,
-                                Ok(None) if std::time::Instant::now() < deadline => {
-                                    std::thread::sleep(std::time::Duration::from_millis(25));
-                                }
-                                _ => {
-                                    let _ = child.kill();
-                                    let _ = child.wait();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let problems = cleanup_routing(app, &state);
-                    for problem in problems {
-                        crate::startup::note(&format!("[aether] {problem}"));
-                        emit_log(app, format!("cleanup warning: {problem}"));
-                    }
-                    return;
-                }
-                EngineEvent::IdentityReady { .. } => {}
-                // Scan traffic belongs to the scan child's own stream, which
-                // parses it in `pump_scan_stream`.
-                EngineEvent::ScanStart { .. }
-                | EngineEvent::ScanProgress { .. }
-                | EngineEvent::ScanHit { .. }
-                | EngineEvent::ScanDone { .. } => {}
-            },
-            Err(e) => note_malformed_event(app, format!("{e}: {}", json.trim())),
+    if let Some(err) = line.strip_prefix("Error: ") {
+        let trimmed = err.trim();
+        if !trimmed.is_empty() {
+            *state.last_error.lock() = Some(trimmed.to_string());
         }
     }
 
-    // Legacy log markers — only strong readiness signals (not CONNECT/handshake alone).
-    //
-    // A `[-] session failed:` line is *prose*: the engine writes it for a probe
-    // that failed inside a session that is still healthy. Tearing the host down
-    // here meant one transient line from a chatty scan dropped the job-object
-    // handle and restored the system proxy under a live tunnel. Teardown belongs
-    // to the structured `Error` event above and to `watch_child`'s exit path, both
-    // of which know whether the session actually ended.
-    //
-    // The guard below used to keep one exception: while not connected it wrote the
-    // prose straight into runtime state as `error`. That is the same claim the
-    // structured path already makes - so a failed probe during a scan, whose
-    // session state is "connecting" or "disconnected", put an error on the UI for
-    // something that was never a tunnel attempt. Now it is always a log line, and
-    // the state answer comes only from events that know the outcome.
-    if let Some(msg) = line
-        .split("[-] session failed:")
-        .nth(1)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        emit_log(app, format!("engine reported a failed session ({msg})"));
+    if let Some((up_bytes, down_bytes, uptime_secs)) = parse_upstream_stats(line) {
+        let now = Instant::now();
+        let mut prev_guard = state.last_stats_sample.lock();
+        let (up_bps, down_bps) = if let Some((prev_at, prev_up, prev_down)) = *prev_guard {
+            let dt = now.duration_since(prev_at).as_secs_f64();
+            if dt > 0.05 {
+                let du = up_bytes.saturating_sub(prev_up) as f64 * 8.0 / dt;
+                let dd = down_bytes.saturating_sub(prev_down) as f64 * 8.0 / dt;
+                (du.round() as u64, dd.round() as u64)
+            } else {
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
+        *prev_guard = Some((now, up_bytes, down_bytes));
+        drop(prev_guard);
+        let _ = app.emit(
+            "session://stats",
+            StatsEvent {
+                up_bps,
+                down_bps,
+                up_bytes,
+                down_bytes,
+                uptime_secs,
+            },
+        );
+        return;
     }
-    // Readiness has exactly one source: the structured `ProxyReady`,
-    // `TunnelReady` and `TunReady` events handled above, which the engine emits
-    // on every path that reaches those states. Below this line used to sit a
-    // second, parallel answer — `socks5 listening on`, `data-plane verified`,
-    // `handshake successful`, `[tun] bridge active`, and four English phrases that
-    // mined the endpoint out of a log line — and it was load-bearing only because
-    // it agreed by luck. A reword on the engine's side did not fail anything: it
-    // left the endpoint out of the UI, or a tunnel marked ready before its
-    // data-plane existed, with no error on either side of the boundary. Prose is
-    // still read for one thing only, above: the banner for a failed probe inside
-    // a live session, where the wording is the payload.
 
-    // Proxy + tunnel always. TUN mode also requires tun_ready / bridge active.
-    let ready = socks_seen.load(Ordering::SeqCst)
-        && tunnel_seen.load(Ordering::SeqCst)
-        && (!want_tun || tun_seen.load(Ordering::SeqCst));
-    if ready {
-        let state = app.state::<AppState>();
+    if let Some((addr, rtt_ms)) = parse_selected_endpoint(line) {
+        if let Some(ms) = rtt_ms {
+            *state.handshake_rtt_ms.lock() = Some(ms);
+        }
+        let mut rt = state.runtime.lock();
+        if rt.endpoint.is_none() || rtt_ms.is_some() {
+            rt.endpoint = Some(addr);
+        }
+        rt.handshake_rtt_ms = *state.handshake_rtt_ms.lock();
+        let snap = rt.clone();
+        drop(rt);
+        let _ = app.emit("session://state", snap);
+    }
+
+    if let Some(exit_desc) = parse_exit_info(line) {
+        *state.exit_info.lock() = Some(exit_desc.clone());
+        let mut rt = state.runtime.lock();
+        rt.exit_info = Some(exit_desc);
+        let snap = rt.clone();
+        drop(rt);
+        let _ = app.emit("session://state", snap);
+    }
+
+    if line.to_ascii_lowercase().contains("socks5 server listening on ") {
+        socks_seen.store(true, Ordering::SeqCst);
+        if settings.no_data_check && matches!(settings.protocol, Protocol::Masque | Protocol::Wg) {
+            tunnel_seen.store(true, Ordering::SeqCst);
+        }
+    }
+
+    if is_tunnel_ready_line(line, settings.protocol) {
+        if matches!(settings.protocol, Protocol::TorOnly | Protocol::PsiphonOnly) {
+            socks_seen.store(true, Ordering::SeqCst);
+        }
+        tunnel_seen.store(true, Ordering::SeqCst);
+    }
+
+    if line.contains("[-] ") && !state.connected_once.load(Ordering::SeqCst) {
+        if let Some(msg) = line.split("[-] ").nth(1) {
+            emit_log(app, format!("core: {}", msg.trim()));
+        }
+    }
+
+    if socks_seen.load(Ordering::SeqCst) && tunnel_seen.load(Ordering::SeqCst) {
         mark_connected(app, &state, settings);
     }
 }
 
-/// The env_logger level token, when the line carries one.
-///
-/// Engine stderr lines come from env_logger as `[ts LEVEL target] msg`, so the
-/// uppercase token is the only *authoritative* signal available; everything after
-/// it is a guess about prose.
 fn env_logger_level(line: &str) -> Option<&'static str> {
     if line.contains(" ERROR ")
         || line.starts_with("ERROR ")
+        || line.starts_with("Error:")
         || line.contains(" FATAL ")
         || line.starts_with("FATAL ")
     {
@@ -314,13 +255,6 @@ fn env_logger_level(line: &str) -> Option<&'static str> {
     }
 }
 
-/// Classify one engine line for the activity log. Public so the heuristics are
-/// testable without a running engine.
-///
-/// The fallback used to ask whether the lowercased line *contained* "error", which
-/// made a benign progress line ("0 errors so far", "error budget") arrive as an
-/// error and turned the log into a wall of red on a healthy session. A prose line
-/// now has to carry a failure *marker*, not the word.
 pub fn log_level_for(line: &str) -> &'static str {
     if let Some(level) = env_logger_level(line) {
         return level;
@@ -342,4 +276,66 @@ pub fn log_level_for(line: &str) -> &'static str {
         return "warn";
     }
     "info"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_upstream_stats_line() {
+        let line = "[2026-12-12T14:00:00Z INFO aether::stats] [=] up 1.5 MiB down 10.0 MiB uptime 01:02:03";
+        assert_eq!(
+            parse_upstream_stats(line),
+            Some((1_572_864, 10_485_760, 3723))
+        );
+    }
+
+    #[test]
+    fn parses_selected_endpoint_and_rtt() {
+        assert_eq!(
+            parse_selected_endpoint("[+] selected MASQUE gateway 162.159.198.1:443 (rtt 42.3ms)"),
+            Some(("162.159.198.1:443".into(), Some(42)))
+        );
+        assert_eq!(
+            parse_selected_endpoint("[+] selected WireGuard endpoint 188.114.96.1:2408 (rtt 1.2s)"),
+            Some(("188.114.96.1:2408".into(), Some(1200)))
+        );
+        assert_eq!(
+            parse_selected_endpoint("[+] using cloudflare edge 162.159.192.1:2408"),
+            Some(("162.159.192.1:2408".into(), None))
+        );
+    }
+
+    #[test]
+    fn detects_tunnel_ready_across_all_modes() {
+        assert!(is_tunnel_ready_line(
+            "[+] masque tunnel validated (end-to-end data confirmed); exposing socks5",
+            Protocol::Masque
+        ));
+        assert!(is_tunnel_ready_line(
+            "[h2] tunnel validated (end-to-end data confirmed); exposing socks5",
+            Protocol::Masque
+        ));
+        assert!(is_tunnel_ready_line(
+            "[+] wireguard tunnel validated (end-to-end data confirmed); serving socks5",
+            Protocol::Wg
+        ));
+        assert!(is_tunnel_ready_line(
+            "[+] gool ready: masque 162.159.198.1:443 carries wireguard ...",
+            Protocol::Gool
+        ));
+        assert!(is_tunnel_ready_line(
+            "[+] masque-in-masque ready: 1.1.1.1:443 (outer) and 1.0.0.1:443 (inner)",
+            Protocol::Mim
+        ));
+        assert!(is_tunnel_ready_line(
+            "[+] tor is ready; 127.0.0.1:1819 leaves through tor",
+            Protocol::TorOnly
+        ));
+        assert!(is_tunnel_ready_line(
+            "[+] psiphon is ready; 127.0.0.1:1819 leaves through psiphon",
+            Protocol::PsiphonOnly
+        ));
+    }
 }

@@ -22,13 +22,8 @@ Object.defineProperty(globalThis, "window", {
 const base = {
   protocol: "masque" as const,
   transport: "h3" as const,
-  noize: "medium" as const,
-  noizeJc: 5,
-  noizeJmin: 50,
-  noizeJmax: 128,
-  noizeIntervalMs: 0,
-  quicInitialFrag: false,
-  quicInitialFragSize: 96,
+  noize: "firewall" as const,
+  peer: "",
 };
 
 describe("protocolProfiles", () => {
@@ -37,40 +32,38 @@ describe("protocolProfiles", () => {
     clearProtocolProfiles();
   });
 
-  it("isolates obfuscation and QUIC fragmentation settings per protocol and transport", () => {
+  it("isolates obfuscation and pinned peer settings per protocol and transport", () => {
     syncProtocolProfile(base);
 
     let current = applyProtocolScopedPatch(base, {
-      quicInitialFrag: true,
-      quicInitialFragSize: 128,
-      noize: "off",
+      noize: "gfw",
+      peer: "162.159.198.1:443",
     });
-    expect(current.noize).toBe("off");
-    expect(current.quicInitialFrag).toBe(true);
+    expect(current.noize).toBe("gfw");
+    expect(current.peer).toBe("162.159.198.1:443");
 
-    current = applyProtocolScopedPatch(current, { protocol: "wireguard" });
-    expect(current.protocol).toBe("wireguard");
-    expect(current.noize).toBe("off");
-    expect(current.quicInitialFrag).toBe(false);
+    current = applyProtocolScopedPatch(current, { protocol: "wg" });
+    expect(current.protocol).toBe("wg");
+    expect(current.noize).toBe("balanced");
+    expect(current.peer).toBe("");
 
-    current = applyProtocolScopedPatch(current, { noize: "light", noizeJc: 7 });
+    current = applyProtocolScopedPatch(current, { noize: "light" });
     expect(current.noize).toBe("light");
 
     current = applyProtocolScopedPatch(current, { protocol: "masque", transport: "h3" });
-    expect(current.noize).toBe("off");
-    expect(current.quicInitialFrag).toBe(true);
-    expect(current.quicInitialFragSize).toBe(128);
+    expect(current.noize).toBe("gfw");
+    expect(current.peer).toBe("162.159.198.1:443");
 
-    current = applyProtocolScopedPatch(current, { protocol: "wireguard" });
+    current = applyProtocolScopedPatch(current, { protocol: "wg" });
     expect(current.noize).toBe("light");
-    expect(current.noizeJc).toBe(7);
   });
 
   it("keys masque and mim by transport while keying non-masque protocols by protocol", () => {
     expect(protocolProfileKey("masque", "h3")).toBe("masque:h3");
     expect(protocolProfileKey("masque", "h2")).toBe("masque:h2");
     expect(protocolProfileKey("mim", "h3")).toBe("mim:h3");
-    expect(protocolProfileKey("wireguard", "h2")).toBe("wireguard");
+    expect(protocolProfileKey("wg", "h2")).toBe("wg");
     expect(protocolProfileKey("gool", "h3")).toBe("gool");
+    expect(protocolProfileKey("tor-only", "h3")).toBe("tor-only");
   });
 });

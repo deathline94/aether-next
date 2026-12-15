@@ -98,7 +98,7 @@ describe("the mock shell refuses to destroy a corrupt profile", () => {
   });
 
   it("leaves a healthy store with nothing to report and every write allowed", async () => {
-    const healthy = { ...defaults, protocol: "wireguard" as const };
+    const healthy = { ...defaults, protocol: "wg" as const };
     localStorage.setItem(STORED, JSON.stringify(healthy));
 
     expect((await frame()).settingsError).toBeNull();

@@ -77,6 +77,8 @@ describe("android session state guard", () => {
       detail: "",
       pid: null,
       endpoint: null,
+      handshakeRttMs: null,
+      exitInfo: null,
     });
   });
 });

@@ -1,90 +1,59 @@
 /**
- * The Android payload guard: what the Kotlin shell hands the renderer for
- * `get_settings`, checked before any of it reaches React state.
- *
- * This is a separate module rather than another clause of `types.ts` because the
- * rule is Android's own: the desktop's `get_settings` is a Tauri `Settings`
- * serialised by `apps/desktop/src-tauri`, this one is a `JSONObject` built by
- * `SettingsStore.kt`, and the two shells disagree on which fields exist. The
- * frontends are otherwise kept deliberately in step by the `frontend-fork-parity`
- * gate, which measures how much of the code in `apps/android/src/*.ts` is the same
- * code in `apps/desktop/src/*.ts`; a file with no twin on the other side is the one
- * place a per-shell rule can live without dragging that ratchet down.
- *
- * Why the guard exists at all: `bridge.ts` unwraps the native
- * `{ ok, data, error }` envelope and returns `data as T`, and the runtime hook used
- * to do `{ ...defaults, ...payload }` with whatever came back. `as T` is not a
- * check. A payload whose `protocol` was `"masque-h3"` (a *scanner* value, not a
- * `Settings` one) or whose `transport` was `42` became state, and the panels
- * dereference those fields while rendering — `CARRIER_CHIP[settings.protocol]` on a
- * missing arm is a `TypeError` inside a render, which on this surface is the blank
- * WebView with no banner. Worse, the merged object was written back to disk by the
- * next debounced save, so a bad read silently overwrote the user's profile.
- *
- * Two rules, deliberately different, because they are two different facts:
- *
- * - a field that is **absent** is an older shell. The default for it is used and
- *   the field is named in `corrected`, which is what the merge over `defaults` was
- *   actually for, and the hook logs it.
- * - a field that is **present and unreadable** — wrong type, a value no option list
- *   contains, a number outside the range the shell's own `validateSettings` refuses
- *   — is corrupt data. The whole payload is refused, because substituting a default
- *   for a value the user can see is the silent overwrite this guard exists to stop,
- *   and because half a profile is not a profile.
+ * The Android payload guard: validates `get_settings` payloads from Kotlin's
+ * `SettingsStore` before any field reaches React state.
  */
 import {
+  BIND_HOSTS,
+  CARRIER_MODES,
+  CORE_LOG_LEVELS,
   IP_FAMILIES,
   NOIZE_PROFILES,
+  OPENER_MODES,
+  PERF_PROFILES,
+  PSIPHON_TRANSPORTS,
   ROUTING_MODES,
   SCAN_MODES,
+  TOR_BRIDGE_MODES,
+  TOR_RELAY_PORTS,
   TRANSPORTS,
   TUNNEL_PROTOCOLS,
+  type NoizeProfile,
+  type TunnelProtocol,
 } from "@aether/ui/enums";
-import type { NoizeProfile } from "@aether/ui/enums";
 import { defaults, type Settings } from "./types";
 
-/**
- * The bounds the shell enforces on a saved profile.
- *
- * `SessionController.validateSettings` is what actually refuses a write, and the
- * Settings inputs advertise the same numbers; the loader used to advertise nothing
- * and merge whatever arrived. A number outside its range is not a value the form can
- * display or re-send, so it is a reason to refuse the payload — not a reason to
- * rewrite the user's setting behind their back.
- */
 export const SETTINGS_BOUNDS = {
   portMin: 1024,
   portMax: 65535,
-  noizeJcMax: 64,
-  noizeSizeMax: 2048,
-  noizeIntervalMsMax: 5000,
-  fragSizeMin: 16,
-  fragSizeMax: 512,
+  exitLocSecsMax: 86400,
+  tlsServerPaddingMax: 65535,
+  keepaliveSecsMax: 3600,
+  timeoutSecsMax: 600,
 } as const;
 
-/**
- * The noise spellings a profile saved by an older build can still carry.
- *
- * `NoizeProfiles.appValues` in the Kotlin shell names these as "the legacy aliases
- * it still reads back from a saved profile", and it translates them rather than
- * refusing them — so the loader accepts them too, on the way to the canonical value,
- * and reports every translation instead of quietly picking one. `SettingsTab` used to
- * keep its own private copy of this table for the select's value; it now calls
- * `normalizeNoize`.
- */
 export const NOIZE_ALIASES: Record<string, NoizeProfile> = {
+  none: "off",
+  low: "light",
+  default: "firewall",
+  medium: "firewall",
+  high: "gfw",
+  heavy: "aggressive",
+  max: "aggressive",
+  custom: "aggressive",
   on: "light",
   random: "light",
   m1: "light",
-  balanced: "medium",
-  firewall: "medium",
-  gfw: "high",
-  aggressive: "max",
-  heavy: "max",
-  m2: "max",
+  m2: "aggressive",
 };
 
-/** The canonical profile a stored value means, or `null` when nothing does. */
+const PROTOCOL_ALIASES: Record<string, TunnelProtocol> = {
+  wireguard: "wg",
+  warp: "wg",
+  wiw: "gool",
+  "masque-h2": "masque",
+  "masque-h3": "masque",
+};
+
 export function normalizeNoize(raw: string): NoizeProfile | null {
   const value = raw.trim().toLowerCase();
   return (NOIZE_PROFILES as readonly string[]).includes(value)
@@ -92,7 +61,13 @@ export function normalizeNoize(raw: string): NoizeProfile | null {
     : (NOIZE_ALIASES[value] ?? null);
 }
 
-/** A read profile, with the fields that had to be filled in named; or the refusal. */
+export function normalizeProtocol(raw: string): TunnelProtocol | null {
+  const value = raw.trim().toLowerCase();
+  return (TUNNEL_PROTOCOLS as readonly string[]).includes(value)
+    ? (value as TunnelProtocol)
+    : (PROTOCOL_ALIASES[value] ?? null);
+}
+
 export type SettingsParse =
   | { ok: true; settings: Settings; corrected: string[] }
   | { ok: false; field: string; reason: string };
@@ -103,10 +78,6 @@ export function parseSettingsPayload(payload: unknown): SettingsParse {
   }
   const src = payload as Record<string, unknown>;
   const corrected: string[] = [];
-  // The first field that cannot be read. The helpers below still return a value so
-  // the caller's types hold, but a refusal wins: nothing unreadable is kept. Held in
-  // an object because a `let` these closures assign is narrowed to `null` by the
-  // compiler at the check site.
   const refusal: { current: { field: string; reason: string } | null } = { current: null };
   const refuse = (field: string, detail: string) => {
     if (!refusal.current) refusal.current = { field, reason: `${field} ${detail}` };
@@ -140,6 +111,40 @@ export function parseSettingsPayload(payload: unknown): SettingsParse {
     refuse(String(field), `is ${JSON.stringify(value)}, outside ${min}-${max}`);
     return fallback;
   };
+  const optPort = (field: keyof Settings, fallback: number | null): number | null => {
+    const value = src[field];
+    if (value === undefined) {
+      corrected.push(String(field));
+      return fallback;
+    }
+    if (value === null) return null;
+    if (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= SETTINGS_BOUNDS.portMin &&
+      value <= SETTINGS_BOUNDS.portMax
+    ) {
+      return value;
+    }
+    refuse(
+      String(field),
+      `is ${JSON.stringify(value)}, outside ${SETTINGS_BOUNDS.portMin}-${SETTINGS_BOUNDS.portMax}`,
+    );
+    return fallback;
+  };
+  const optRange = (field: keyof Settings, fallback: number | null, min: number, max: number): number | null => {
+    const value = src[field];
+    if (value === undefined) {
+      corrected.push(String(field));
+      return fallback;
+    }
+    if (value === null) return null;
+    if (typeof value === "number" && Number.isInteger(value) && value >= min && value <= max) {
+      return value;
+    }
+    refuse(String(field), `is ${JSON.stringify(value)}, outside ${min}-${max}`);
+    return fallback;
+  };
   const flag = (field: keyof Settings, fallback: boolean): boolean => {
     const value = src[field];
     if (value === undefined) {
@@ -164,7 +169,7 @@ export function parseSettingsPayload(payload: unknown): SettingsParse {
     const value = src.noize;
     if (value === undefined) {
       corrected.push("noize");
-      return defaults.noize as NoizeProfile;
+      return defaults.noize;
     }
     if (typeof value === "string") {
       const canonical = normalizeNoize(value);
@@ -173,98 +178,145 @@ export function parseSettingsPayload(payload: unknown): SettingsParse {
         return canonical;
       }
       refuse("noize", `is ${JSON.stringify(value)}, which the engine has no name for`);
-      return defaults.noize as NoizeProfile;
+      return defaults.noize;
     }
     refuse("noize", `is ${typeof value}, expected text`);
-    return defaults.noize as NoizeProfile;
+    return defaults.noize;
+  };
+  const proto = (): TunnelProtocol => {
+    const value = src.protocol;
+    if (value === undefined) {
+      corrected.push("protocol");
+      return defaults.protocol;
+    }
+    if (typeof value === "string") {
+      const canonical = normalizeProtocol(value);
+      if (canonical) {
+        if (canonical !== value) corrected.push("protocol");
+        return canonical;
+      }
+      refuse("protocol", `is ${JSON.stringify(value)}, not a supported protocol`);
+      return defaults.protocol;
+    }
+    refuse("protocol", `is ${typeof value}, expected text`);
+    return defaults.protocol;
   };
 
-  const protocol = enumeration("protocol", TUNNEL_PROTOCOLS, defaults.protocol);
-  const transport = enumeration("transport", TRANSPORTS, defaults.transport);
-  const scanMode = enumeration("scanMode", SCAN_MODES, defaults.scanMode);
-  const ipVersion = enumeration("ipVersion", IP_FAMILIES, defaults.ipVersion);
-  const routingMode = enumeration("routingMode", ROUTING_MODES, defaults.routingMode);
-  const noize = noise();
-  const noizeJc = ranged("noizeJc", defaults.noizeJc, 0, SETTINGS_BOUNDS.noizeJcMax);
-  const noizeJmin = ranged("noizeJmin", defaults.noizeJmin, 0, SETTINGS_BOUNDS.noizeSizeMax);
-  const noizeJmax = ranged("noizeJmax", defaults.noizeJmax, 0, SETTINGS_BOUNDS.noizeSizeMax);
-  const noizeIntervalMs = ranged(
-    "noizeIntervalMs",
-    defaults.noizeIntervalMs,
-    0,
-    SETTINGS_BOUNDS.noizeIntervalMsMax,
-  );
-  const socksPort = ranged(
-    "socksPort",
-    defaults.socksPort,
-    SETTINGS_BOUNDS.portMin,
-    SETTINGS_BOUNDS.portMax,
-  );
-  const httpPort = ranged(
-    "httpPort",
-    defaults.httpPort,
-    SETTINGS_BOUNDS.portMin,
-    SETTINGS_BOUNDS.portMax,
-  );
-  const quicInitialFragSize = ranged(
-    "quicInitialFragSize",
-    defaults.quicInitialFragSize,
-    SETTINGS_BOUNDS.fragSizeMin,
-    SETTINGS_BOUNDS.fragSizeMax,
-  );
-  const launchAtLogin = flag("launchAtLogin", defaults.launchAtLogin);
-  const quicInitialFrag = flag("quicInitialFrag", defaults.quicInitialFrag);
-  const peer = text("peer", defaults.peer);
+  const settings: Settings = {
+    protocol: proto(),
+    transport: enumeration("transport", TRANSPORTS, defaults.transport),
+    scanMode: enumeration("scanMode", SCAN_MODES, defaults.scanMode),
+    ipVersion: enumeration("ipVersion", IP_FAMILIES, defaults.ipVersion),
+    quickReconnect: flag("quickReconnect", defaults.quickReconnect),
+
+    peer: text("peer", defaults.peer),
+    h2Peer: text("h2Peer", defaults.h2Peer),
+    wgPeer: text("wgPeer", defaults.wgPeer),
+    goolPeer: text("goolPeer", defaults.goolPeer),
+    wiwOuter: text("wiwOuter", defaults.wiwOuter),
+    wiwInner: text("wiwInner", defaults.wiwInner),
+    mimOuter: text("mimOuter", defaults.mimOuter),
+    mimInner: text("mimInner", defaults.mimInner),
+
+    handshakeVia: text("handshakeVia", defaults.handshakeVia),
+    nat64: enumeration("nat64", ["auto", "on", "off"] as const, defaults.nat64),
+    exitLoc: text("exitLoc", defaults.exitLoc),
+    exitLocSecs: ranged("exitLocSecs", defaults.exitLocSecs, 0, SETTINGS_BOUNDS.exitLocSecsMax),
+
+    noize: noise(),
+    opener: enumeration("opener", OPENER_MODES, defaults.opener),
+    noQuicV2: flag("noQuicV2", defaults.noQuicV2),
+    fragment: flag("fragment", defaults.fragment),
+    fragmentSize: text("fragmentSize", defaults.fragmentSize),
+    fragmentDelay: text("fragmentDelay", defaults.fragmentDelay),
+    masqueSni: text("masqueSni", defaults.masqueSni),
+
+    ech: text("ech", defaults.ech),
+    echDns: text("echDns", defaults.echDns),
+    echDomain: text("echDomain", defaults.echDomain),
+    tlsVerify: flag("tlsVerify", defaults.tlsVerify),
+    insecure: flag("insecure", defaults.insecure),
+    tlsCiphers: text("tlsCiphers", defaults.tlsCiphers),
+    tls13Ciphers: text("tls13Ciphers", defaults.tls13Ciphers),
+    tlsGroups: text("tlsGroups", defaults.tlsGroups),
+    tlsKeyShares: text("tlsKeyShares", defaults.tlsKeyShares),
+    tlsSigalgs: text("tlsSigalgs", defaults.tlsSigalgs),
+    tlsCertCompression: text("tlsCertCompression", defaults.tlsCertCompression),
+    tlsAlps: text("tlsAlps", defaults.tlsAlps),
+    tlsTrustAnchors: text("tlsTrustAnchors", defaults.tlsTrustAnchors),
+    tlsServerPadding: optRange("tlsServerPadding", defaults.tlsServerPadding, 0, SETTINGS_BOUNDS.tlsServerPaddingMax),
+    disableGrease: flag("disableGrease", defaults.disableGrease),
+    enableGreaseSigalgs: flag("enableGreaseSigalgs", defaults.enableGreaseSigalgs),
+    enableEchGrease: flag("enableEchGrease", defaults.enableEchGrease),
+    disableOcspStapling: flag("disableOcspStapling", defaults.disableOcspStapling),
+    disableSct: flag("disableSct", defaults.disableSct),
+    disableSessionTicket: flag("disableSessionTicket", defaults.disableSessionTicket),
+    disableExtensionPermutation: flag(
+      "disableExtensionPermutation",
+      defaults.disableExtensionPermutation,
+    ),
+
+    torMode: enumeration("torMode", CARRIER_MODES, defaults.torMode),
+    torBindPort: ranged("torBindPort", defaults.torBindPort, SETTINGS_BOUNDS.portMin, SETTINGS_BOUNDS.portMax),
+    torHttpPort: optPort("torHttpPort", defaults.torHttpPort),
+    torBridges: enumeration("torBridges", TOR_BRIDGE_MODES, defaults.torBridges),
+    torCustomBridges: text("torCustomBridges", defaults.torCustomBridges),
+    torRelays: text("torRelays", defaults.torRelays),
+    torRelayPorts: enumeration("torRelayPorts", TOR_RELAY_PORTS, defaults.torRelayPorts),
+
+    psiphonMode: enumeration("psiphonMode", CARRIER_MODES, defaults.psiphonMode),
+    psiphonBindPort: ranged("psiphonBindPort", defaults.psiphonBindPort, SETTINGS_BOUNDS.portMin, SETTINGS_BOUNDS.portMax),
+    psiphonHttpPort: optPort("psiphonHttpPort", defaults.psiphonHttpPort),
+    psiphonRegion: text("psiphonRegion", defaults.psiphonRegion),
+    psiphonTransport: enumeration("psiphonTransport", PSIPHON_TRANSPORTS, defaults.psiphonTransport),
+    psiphonCdnIps: text("psiphonCdnIps", defaults.psiphonCdnIps),
+    psiphonCdnSni: text("psiphonCdnSni", defaults.psiphonCdnSni),
+    psiphonCdnSets: text("psiphonCdnSets", defaults.psiphonCdnSets),
+    psiphonConfigPath: text("psiphonConfigPath", defaults.psiphonConfigPath),
+    psiphonServerEntriesPath: text(
+      "psiphonServerEntriesPath",
+      defaults.psiphonServerEntriesPath,
+    ),
+
+    routeBlock: text("routeBlock", defaults.routeBlock),
+    routeDirect: text("routeDirect", defaults.routeDirect),
+    routeSniff: flag("routeSniff", defaults.routeSniff),
+    upstream: text("upstream", defaults.upstream),
+
+    team: text("team", defaults.team),
+    accessEmail: text("accessEmail", defaults.accessEmail),
+    accessToken: text("accessToken", defaults.accessToken),
+    accessClientId: text("accessClientId", defaults.accessClientId),
+    accessClientSecret: text("accessClientSecret", defaults.accessClientSecret),
+    gateway: flag("gateway", defaults.gateway),
+    apiAddress: text("apiAddress", defaults.apiAddress),
+    apiHost: text("apiHost", defaults.apiHost),
+    apiSni: text("apiSni", defaults.apiSni),
+
+    routingMode: enumeration("routingMode", ROUTING_MODES, defaults.routingMode),
+    bindHost: enumeration("bindHost", BIND_HOSTS, defaults.bindHost),
+    socksPort: ranged("socksPort", defaults.socksPort, SETTINGS_BOUNDS.portMin, SETTINGS_BOUNDS.portMax),
+    httpProxyEnabled: flag("httpProxyEnabled", defaults.httpProxyEnabled),
+    httpPort: ranged("httpPort", defaults.httpPort, SETTINGS_BOUNDS.portMin, SETTINGS_BOUNDS.portMax),
+    dns: text("dns", defaults.dns),
+    keepaliveSecs: ranged("keepaliveSecs", defaults.keepaliveSecs, 0, SETTINGS_BOUNDS.keepaliveSecsMax),
+    noProfileRetry: flag("noProfileRetry", defaults.noProfileRetry),
+    noDataCheck: flag("noDataCheck", defaults.noDataCheck),
+    validateSecs: ranged("validateSecs", defaults.validateSecs, 0, SETTINGS_BOUNDS.timeoutSecsMax),
+    startupSecs: ranged("startupSecs", defaults.startupSecs, 0, SETTINGS_BOUNDS.timeoutSecsMax),
+    reconnectSecs: ranged("reconnectSecs", defaults.reconnectSecs, 0, SETTINGS_BOUNDS.timeoutSecsMax),
+    perfProfile: enumeration("perfProfile", PERF_PROFILES, defaults.perfProfile),
+    logLevel: enumeration("logLevel", CORE_LOG_LEVELS, defaults.logLevel),
+
+    launchAtLogin: flag("launchAtLogin", defaults.launchAtLogin),
+  };
 
   if (refusal.current) {
     return { ok: false, field: refusal.current.field, reason: refusal.current.reason };
   }
-  return {
-    ok: true,
-    corrected,
-    settings: {
-      protocol,
-      transport,
-      scanMode,
-      ipVersion,
-      noize,
-      noizeJc,
-      noizeJmin,
-      noizeJmax,
-      noizeIntervalMs,
-      routingMode,
-      socksPort,
-      httpPort,
-      launchAtLogin,
-      peer,
-      quicInitialFrag,
-      quicInitialFragSize,
-    },
-  };
+  return { ok: true, corrected, settings };
 }
 
-/**
- * The corruption report the shell rides on `session://state` / `get_state`.
- *
- * `SettingsStore.load()` now reads three ways — MISSING, Healthy, CORRUPT — and for
- * CORRUPT it hands back `Settings()` (plain defaults), keeps the unreadable bytes in
- * `corrupt_json`, and publishes the diagnosis as `settingsError` on the *state*
- * payload (`SettingsStore.kt:108`, built by `corruptionPayload()` at
- * `SettingsStore.kt:372-379`) rather than on the settings payload, because
- * `Settings.toJson()` is the persisted key set and a load diagnosis is not a setting.
- *
- * That split is the whole problem: the profile on screen parses perfectly — because it
- * is the defaults, not the user's — while the fact that says so is two payloads away,
- * on a frame that `parseRuntimeCore` narrows to the four fields both shells render.
- * The report was dropped there, the app reported "settings loaded", and every write
- * the shell then refused (`SettingsStore.save`) looked like a UI bug.
- *
- * So it is read here, in the module that already owns "what the Kotlin shell hands
- * the renderer", and refused as *unreadable* rather than ignored when it arrives in a
- * shape this build cannot honour: a settings report that cannot be read is still a
- * settings report, and the way out (`action: "reset"`) is the one thing the user may
- * not be left without.
- */
 export type SettingsCorruption = {
   state: "corrupt";
   reason: string;
@@ -273,18 +325,18 @@ export type SettingsCorruption = {
   action: "reset";
 };
 
-/** The three verdicts a `settingsError` value can carry into the interface. */
 export type SettingsReport =
   | { verdict: "healthy" }
   | { verdict: "corrupt"; corruption: SettingsCorruption }
   | { verdict: "unreadable"; reason: string };
 
-/** The `settingsError` of one frame, as a verdict. Never `undefined`, never thrown. */
 export function parseSettingsError(raw: unknown): SettingsReport {
-  // `JSONObject.NULL` arrives as `null`, and a shell older than this field omits it.
   if (raw === undefined || raw === null) return { verdict: "healthy" };
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    return { verdict: "unreadable", reason: `expected an object, found ${Array.isArray(raw) ? "a list" : typeof raw}` };
+    return {
+      verdict: "unreadable",
+      reason: `expected an object, found ${Array.isArray(raw) ? "a list" : typeof raw}`,
+    };
   }
   const o = raw as Record<string, unknown>;
   const unreadable = (detail: string): SettingsReport => ({
@@ -295,8 +347,6 @@ export function parseSettingsError(raw: unknown): SettingsReport {
   if (typeof o.reason !== "string" || o.reason.length === 0) return unreadable("reason");
   if (o.field !== null && typeof o.field !== "string") return unreadable("field");
   if (typeof o.detectedAt !== "number" || !Number.isFinite(o.detectedAt)) return unreadable("detectedAt");
-  // `action` is the affordance, not decoration: a report whose remedy is not the one
-  // this surface offers would promise a button that does not exist.
   if (o.action !== "reset") return unreadable(`action ${JSON.stringify(o.action)}`);
   return {
     verdict: "corrupt",
@@ -310,16 +360,6 @@ export function parseSettingsError(raw: unknown): SettingsReport {
   };
 }
 
-/**
- * What the user is told, in the sentence they have to be able to act on.
- *
- * Three facts, in this order: the saved profile was not read, it was **not**
- * overwritten, and the only move that clears it is the reset the banner names. The
- * middle one is the point of ITEM 10 — a user who is told "settings failed to load"
- * and offered a reset is being invited to destroy the thing the shell went to
- * considerable lengths to preserve. `null` is the healthy case, and the only other
- * answer is a report this build cannot read, which says so rather than guessing.
- */
 export function describeSettingsReport(report: SettingsReport): string | null {
   if (report.verdict === "healthy") return null;
   if (report.verdict === "unreadable") {
@@ -332,9 +372,6 @@ export function describeSettingsReport(report: SettingsReport): string | null {
   }
   const { corruption } = report;
   const where = corruption.field ? ` (${corruption.field})` : "";
-  // `detectedAt` is the shell's own stamp (`SettingsStore.load` publishes it at the
-  // moment it refused the read), so the sentence says when the file went unreadable —
-  // the fact a user needs to decide which backup to restore it from.
   const when = new Date(corruption.detectedAt).toLocaleString();
   return (
     `Your saved settings could not be read at ${when}: ${corruption.reason}${where}. They were ` +

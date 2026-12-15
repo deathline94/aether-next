@@ -5,8 +5,7 @@ import { ActivityTab } from "./ActivityTab";
 // The console's mode tag is the shared table's, not this app's: the two surfaces
 // have to name the same state with the same words.
 import { streamLabel } from "@aether/ui/statusCopy";
-import { initialScanState } from "../types";
-import type { LogEntry, LogFilter, ScanState } from "../types";
+import type { LogEntry, LogFilter } from "../types";
 
 /*
  * The console is the panel a user opens to answer "is it doing anything?", so a
@@ -43,7 +42,6 @@ interface Options {
   filterCounts?: Record<LogFilter, number>;
   logFilter?: LogFilter;
   status?: string;
-  scanState?: ScanState;
 }
 
 function renderTab(options: Options = {}) {
@@ -58,7 +56,6 @@ function renderTab(options: Options = {}) {
     setAutoScroll: vi.fn(),
     exportLogs: vi.fn(async () => true),
     clearLogs: vi.fn(),
-    scanState: options.scanState ?? initialScanState,
     status: options.status ?? "connected",
   };
   const utils = render(<ActivityTab {...props} />);
@@ -168,29 +165,6 @@ describe("android console copy (item 21)", () => {
     expect(hint).toMatch(/"Copy logs"/);
     expect(hint).not.toMatch(/Copy Buffer/i);
     expect(Array.from(container.querySelectorAll(".tactile-terminal-btn")).map((b) => b.textContent)).toContain("Copy logs");
-  });
-
-  it("describes a scan in the words a scan is", () => {
-    const { container } = renderTab({
-      scanState: {
-        ...initialScanState,
-        active: true,
-        mode: "balanced",
-        phase: "probing",
-        scanned: 40,
-        total: 100,
-        concurrency: 25,
-        working: 7,
-        bestRtt: "48 ms",
-      } as ScanState,
-    });
-    const text = container.querySelector('section[aria-label="Active scan progress"]')?.textContent ?? "";
-    expect(text).toContain("Scanning for servers");
-    expect(text).toContain("Checked 40 of 100 addresses");
-    expect(text).toContain("7 answered");
-    expect(text).toContain("25 at once");
-    expect(text).toContain("fastest 48 ms");
-    expect(text).not.toMatch(/workers|candidates|Probed/i);
   });
 
   it("keeps no claim about privacy or strength anywhere on the panel", () => {

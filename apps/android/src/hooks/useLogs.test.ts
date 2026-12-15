@@ -24,7 +24,7 @@ describe("useLogs hit counting", () => {
 
     act(() => {
       // One probe of one endpoint writes all three of these.
-      result.current.appendLog(hit('AETHER_EVENT {"type":"scan_hit","addr":"104.16.0.1:443","rtt_ms":12}'));
+      result.current.appendLog(hit("selected MASQUE gateway 104.16.0.1:443 (12ms)"));
       result.current.appendLog(hit("candidate ok 104.16.0.1:443 in 12ms"));
       result.current.appendLog(hit("data-plane verified 104.16.0.1:443"));
       result.current.appendLog(hit("candidate ok 104.16.0.9:443 in 31ms"));
@@ -36,7 +36,7 @@ describe("useLogs hit counting", () => {
     act(() => result.current.setLogFilter("hits"));
     // The list under "Hits" and the number beside it are the same fact.
     expect(result.current.filteredLogs).toHaveLength(2);
-    expect(result.current.filteredLogs.map((l) => l.message[0])).toEqual(["A", "c"]);
+    expect(result.current.filteredLogs.map((l) => l.message[0])).toEqual(["s", "c"]);
   });
 
   it("survives a long buffer without double counting", () => {
@@ -44,7 +44,7 @@ describe("useLogs hit counting", () => {
     act(() => {
       for (let i = 0; i < 400; i++) {
         const addr = `10.0.0.${i % 251}:443`;
-        result.current.appendLog(hit(`AETHER_EVENT {"type":"scan_hit","addr":"${addr}"}`));
+        result.current.appendLog(hit(`selected MASQUE gateway ${addr}`));
         result.current.appendLog(hit(`candidate ok ${addr} in ${i}ms`));
       }
     });
@@ -69,7 +69,7 @@ describe("useLogs hit counting", () => {
             ? `session state -> connected (pass ${i})`
             : i % 3 === 0
               ? "probe timeout on candidate"
-              : `AETHER_EVENT {"type":"scan_hit","addr":"${addr}"}`;
+              : `selected MASQUE gateway ${addr}`;
         result.current.appendLog({ level, message });
       }
     });
@@ -98,12 +98,12 @@ describe("useLogs hit counting", () => {
     const later = "104.16.9.9:443";
 
     act(() => {
-      result.current.appendLog(hit(`AETHER_EVENT {"type":"scan_hit","addr":"${first}"}`));
+      result.current.appendLog(hit(`selected MASQUE gateway ${first}`));
       // Pad enough to push that line out of the 1000-entry window.
       for (let i = 0; i < 1000; i++) {
         result.current.appendLog(hit(`probe ${i} finished`));
       }
-      result.current.appendLog(hit(`AETHER_EVENT {"type":"scan_hit","addr":"${later}"}`));
+      result.current.appendLog(hit(`selected MASQUE gateway ${later}`));
     });
 
     expect(result.current.logs.some((l) => l.message.includes(first))).toBe(false);
@@ -111,7 +111,7 @@ describe("useLogs hit counting", () => {
 
     // A second sighting of the address is what counts now.
     act(() => {
-      result.current.appendLog(hit(`AETHER_EVENT {"type":"scan_hit","addr":"${first}"}`));
+      result.current.appendLog(hit(`selected MASQUE gateway ${first}`));
     });
     expect(result.current.filterCounts.hits).toBe(2);
   });

@@ -35,26 +35,22 @@ describe("android carrier and transport labels", () => {
   it("names the carrier each protocol actually runs", () => {
     expect(carrierChip(withPatch({ protocol: "masque", transport: "h3" }))).toBe("QUIC/UDP");
     expect(carrierChip(withPatch({ protocol: "masque", transport: "h2" }))).toBe("H2/TLS");
-    expect(carrierChip(withPatch({ protocol: "wireguard", transport: "h3" }))).toBe("WIREGUARD");
-    // The defect: two ternary arms meant every non-masque protocol fell through
-    // to WIREGUARD, so a Gool session — headline "WARP-in-WARP" on the very same
-    // card — advertised a carrier it is not.
+    expect(carrierChip(withPatch({ protocol: "wg", transport: "h3" }))).toBe("WIREGUARD");
     expect(carrierChip(withPatch({ protocol: "gool", transport: "h3" }))).not.toBe("WIREGUARD");
-    expect(carrierChip(withPatch({ protocol: "gool", transport: "h3" }))).toBe("QUIC/UDP x2");
+    expect(carrierChip(withPatch({ protocol: "gool", transport: "h3" }))).toBe("MASQUE+WG");
   });
 
   it("names the transport of each protocol rather than defaulting to WireGuard", () => {
-    expect(transportName(withPatch({ protocol: "gool", transport: "h3" }))).toBe("WireGuard in WireGuard");
+    expect(transportName(withPatch({ protocol: "gool", transport: "h3" }))).toBe("WireGuard over MASQUE (NAT64)");
+    expect(transportName(withPatch({ protocol: "gool-classic", transport: "h3" }))).toBe("WireGuard in WireGuard");
     expect(transportName(withPatch({ protocol: "masque", transport: "h2" }))).toBe("HTTP/2");
-    expect(transportName(withPatch({ protocol: "wireguard", transport: "h2" }))).toBe("UDP WireGuard");
+    expect(transportName(withPatch({ protocol: "wg", transport: "h2" }))).toBe("UDP WireGuard");
   });
 
   it("headlines the protocol by name instead of gluing two identifiers together", () => {
-    // "MASQUE H3" and "WARP-in-WARP" were the protocol's own shorthand printed as
-    // a headline; the carrier it rides is spelled out on the line under it.
     expect(protocolHeadline(withPatch({ protocol: "masque", transport: "h3" }))).toBe("MASQUE");
-    expect(protocolHeadline(withPatch({ protocol: "gool", transport: "h3" }))).toBe("Gool (double WireGuard)");
-    expect(protocolHeadline(withPatch({ protocol: "wireguard", transport: "h3" }))).toBe("WireGuard");
+    expect(protocolHeadline(withPatch({ protocol: "gool", transport: "h3" }))).toBe("Gool (NAT64)");
+    expect(protocolHeadline(withPatch({ protocol: "wg", transport: "h3" }))).toBe("WireGuard");
   });
 });
 
@@ -71,7 +67,7 @@ describe("android connection status evidence", () => {
     expect(stateEvidence("connected", "").value).toBe("Connected");
     expect(stateEvidence("error", "Edge unreachable").detail).toBe("Edge unreachable");
     // An empty frame cannot render an empty row.
-    expect(stateEvidence("connecting", "   ").detail).toBe("Starting the engine…");
+    expect(stateEvidence("connecting", "   ").detail).toBe("Starting the official Aether core…");
   });
 
   it("says whole-device coverage only of the mode that installs a route", () => {
@@ -125,7 +121,7 @@ describe("android connected-state copy", () => {
   it("labels a bound listener as a listener, not as a configured proxy", () => {
     expect(portStateCopy(false, "tun", PLATFORM)).toEqual({ http: "idle", socks: "idle" });
     expect(portStateCopy(true, "proxy-only", PLATFORM).http).toBe("HTTP listener open");
-    expect(portStateCopy(true, "tun", PLATFORM).http).toMatch(/TUN routes/);
+    expect(portStateCopy(true, "tun", PLATFORM).http).toMatch(/VPN routes/);
     // The one arm Android must never take: the OS proxy is not something this
     // platform lets an app write, so "configured" would be a false claim.
     expect(portStateCopy(true, "system-proxy", PLATFORM).http).not.toMatch(/configured/);

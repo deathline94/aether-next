@@ -12,12 +12,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { ActivityTab } from "./ActivityTab";
-import { initialScanState } from "../types";
-import type { DisplayedScanState, LogEntry } from "../types";
+import type { LogEntry } from "../types";
 import {
   LOG_FILTER_HINT,
   LOG_FILTER_LABELS,
-  scanProgressCopy,
   streamLabel,
   TERMINAL_TITLE,
 } from "@aether/ui/statusCopy";
@@ -38,20 +36,6 @@ const LOGS: LogEntry[] = [
   { id: 1, level: "info", message: "engine started", ts: 1_700_000_000_000, time: "14:15:33" },
 ];
 
-const scanState: DisplayedScanState = {
-  ...initialScanState,
-  active: true,
-  mode: "balanced",
-  phase: "probing",
-  scanned: 40,
-  total: 100,
-  concurrency: 25,
-  working: 7,
-  bestRtt: "48 ms",
-};
-
-const idleScan: DisplayedScanState = { ...initialScanState, bestRtt: null };
-
 function renderTab(over: { status?: string; visibleLogs?: LogEntry[]; raw?: number } = {}) {
   const visibleLogs = over.visibleLogs ?? LOGS;
   const raw = over.raw ?? visibleLogs.length;
@@ -67,7 +51,6 @@ function renderTab(over: { status?: string; visibleLogs?: LogEntry[]; raw?: numb
       setAutoScroll={vi.fn()}
       exportLogs={async () => true}
       clearLogs={vi.fn()}
-      scanState={idleScan}
       status={over.status ?? "connected"}
     />,
   );
@@ -98,31 +81,6 @@ describe("the desktop console renders the shared table", () => {
   it("says the log is read-only instead of dressing as a shell prompt", () => {
     const { container } = renderTab();
     expect(text(container.querySelector(".terminal-title-text"))).toBe(TERMINAL_TITLE);
-  });
-
-  it("describes a running scan in the table's words", () => {
-    const { container } = render(<ActivityTab
-      visibleLogs={LOGS}
-      hasMore={false}
-      filterCounts={{ milestones: 1, hits: 0, errors: 0, raw: 1 }}
-      logFilter="raw"
-      setLogFilter={vi.fn()}
-      logEndRef={{ current: null }}
-      autoScroll={false}
-      setAutoScroll={vi.fn()}
-      exportLogs={async () => true}
-      clearLogs={vi.fn()}
-      scanState={scanState}
-      status="connected"
-    />);
-    const copy = scanProgressCopy(scanState);
-    const card = container.querySelector('section[aria-label="Active scan progress"]');
-    expect(text(card?.querySelector(".scan-headline"))).toBe(copy.headline);
-    const stats = Array.from(card?.querySelectorAll(".scan-inline-stats .tactical-chip") ?? []).map(text);
-    expect(stats).toEqual([copy.concurrency, copy.working, copy.fastest]);
-    expect(text(card?.querySelector(".scan-card-footer small"))).toBe(copy.progressLabel);
-    // The old words, which named the fields instead of answering with them.
-    expect(card?.textContent ?? "").not.toMatch(/workers|candidates|Probed|Active Engine Scan/i);
   });
 
   it("points the empty console at the chip the hint names", () => {

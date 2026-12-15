@@ -2,10 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, CircleAlert, WifiOff, X } from "lucide-react";
 import { memo } from "react";
 import {
+  CoreUpdateBanner,
+  coreReleasePageUrl,
   formatThroughputRate,
   formatUptimeClock,
   InlineUpdateBanner,
   releasePageUrl,
+  type CoreUpdateInfo,
   type SessionStats,
   type UpdateInfo,
   type UpdateProgress,
@@ -44,15 +47,18 @@ interface ConnectionTabProps {
   running: boolean;
   settingsLocked: boolean;
   settingsLoaded: boolean;
-  admin: boolean;
   online?: boolean;
   testResult: string | null;
   appVersion?: string;
+  coreVersion?: string | null;
+  coreAvailable?: boolean;
   updateAvailable?: { version: string; url: string } | null;
   updateInfo?: UpdateInfo | null;
   updateProgress?: UpdateProgress | null;
   installUpdate?: () => void | Promise<void>;
   dismissUpdate?: () => void;
+  coreUpdateInfo?: CoreUpdateInfo | null;
+  dismissCoreUpdate?: () => void;
   toggleConnection: () => void;
   patchSettings: (patch: Partial<Settings>) => void;
   runTest: () => void;
@@ -67,9 +73,9 @@ function heroSubtitle(
   activeTitle: string,
 ): string {
   if (status === "connected") {
-    if (routingMode === "tun") return "Traffic routed through Cloudflare Edge (WinTUN)";
-    if (routingMode === "system-proxy") return "Traffic routed through Cloudflare Edge";
-    return "Local proxy ports open — configure apps to use 127.0.0.1";
+    if (routingMode === "tun") return "Traffic routed through Cloudflare Edge (TUN)";
+    if (routingMode === "system-proxy") return "Traffic routed through official Aether core (System Proxy)";
+    return "Local proxy ports open — configure apps to use local listeners";
   }
   if (status === "connecting" || status === "error") {
     return detail.trim() || `Negotiating ${activeTitle} route…`;
@@ -90,11 +96,15 @@ function ConnectionTabImpl({
   online = true,
   testResult,
   appVersion = "0.0.0",
+  coreVersion = null,
+  coreAvailable = true,
   updateAvailable = null,
   updateInfo = null,
   updateProgress = null,
   installUpdate,
   dismissUpdate,
+  coreUpdateInfo = null,
+  dismissCoreUpdate,
   toggleConnection,
   patchSettings,
   runTest,
@@ -110,6 +120,7 @@ function ConnectionTabImpl({
   const throughputText = stats
     ? `${formatThroughputRate(stats.downBps)} ↓ · ${formatThroughputRate(stats.upBps)} ↑`
     : "—";
+  const listenHost = settings.bindHost || "127.0.0.1";
 
   const effectiveUpdate: UpdateInfo | null =
     updateInfo ??
@@ -138,12 +149,29 @@ function ConnectionTabImpl({
         </div>
       )}
 
+      {!coreAvailable && (
+        <div className="error-banner" role="alert">
+          <div className="error-banner-content">
+            <CircleAlert size={16} aria-hidden="true" />
+            <span>
+              Official <code>aether.exe</code> core binary not found. Stage it or configure a custom path in Settings.
+            </span>
+          </div>
+        </div>
+      )}
+
       <InlineUpdateBanner
         updateInfo={effectiveUpdate}
         updateProgress={updateProgress}
         onInstall={effectiveUpdate?.assetUrl && installUpdate ? installUpdate : undefined}
         onOpenRelease={(url) => void invoke("plugin:opener|open_url", { url: releasePageUrl(url) })}
         onDismiss={dismissUpdate}
+      />
+
+      <CoreUpdateBanner
+        coreUpdateInfo={coreUpdateInfo}
+        onOpenRelease={(url) => void invoke("plugin:opener|open_url", { url: coreReleasePageUrl(url) })}
+        onDismiss={dismissCoreUpdate}
       />
 
       {runtime.status === "error" && (
@@ -175,7 +203,6 @@ function ConnectionTabImpl({
         </div>
       )}
 
-      {/* Nordic Mist Hero Card */}
       <section className={`hero-card ${runtime.status}`} aria-label="Tunnel Status">
         <div className="hero-contour-bg" aria-hidden="true">
           <svg viewBox="0 0 420 220" fill="none" preserveAspectRatio="none">
@@ -236,7 +263,8 @@ function ConnectionTabImpl({
               type="button"
               className="text-action-btn"
               onClick={runTest}
-              disabled={testBusy || busy || !connected}
+              disabled={testBusy || busy || !connected || !settings.httpProxyEnabled}
+              title={settings.httpProxyEnabled ? undefined : "Enable HTTP proxy in Settings to test the route"}
             >
               {testBusy ? testLabel : "Test route"}
             </button>
@@ -250,7 +278,6 @@ function ConnectionTabImpl({
         </div>
       </section>
 
-      {/* Lower Two-Column Bento Grid */}
       <div className="nordic-grid">
         <section className="nordic-card" aria-label="Protocol & Transport">
           <h2 className="nordic-card-title">Protocol &amp; Transport</h2>
@@ -270,7 +297,6 @@ function ConnectionTabImpl({
                     patchSettings({
                       protocol: choice.protocol,
                       transport: choice.transport,
-                      peer: "",
                     });
                     appendLog({ level: "info", message: `Selected ${choice.title}` });
                   }}
@@ -292,8 +318,14 @@ function ConnectionTabImpl({
 
         <div className="nordic-right-stack">
           <section className="nordic-card" aria-label="Routing & Obfuscation">
-            <h2 className="nordic-card-title">Routing &amp; Obfuscation</h2>
+            <h2 className="nordic-card-title">Routing &amp; Core</h2>
             <div className="kv-list">
+              <div className="kv-row">
+                <span className="kv-label">Core Engine</span>
+                <strong className="kv-value font-mono">
+                  {coreVersion ? `CluvexStudio/Aether v${coreVersion}` : "CluvexStudio/Aether"}
+                </strong>
+              </div>
               <div className="kv-row">
                 <span className="kv-label">Tunnel Mode</span>
                 <strong className="kv-value">{nordicRoutingSummary(settings.routingMode, "desktop")}</strong>
@@ -302,6 +334,12 @@ function ConnectionTabImpl({
                 <span className="kv-label">Obfuscation</span>
                 <strong className="kv-value">{noiseSettingCopy(settings)}</strong>
               </div>
+              {runtime.exitInfo && (
+                <div className="kv-row">
+                  <span className="kv-label">Verified Exit</span>
+                  <strong className="kv-value font-mono">{runtime.exitInfo}</strong>
+                </div>
+              )}
               <div className="kv-row">
                 <span className="kv-label">Throughput</span>
                 <strong className="kv-value tabular-nums">{throughputText}</strong>
@@ -314,9 +352,9 @@ function ConnectionTabImpl({
             <div className="proxy-list">
               <div className="proxy-item">
                 <span className="proxy-proto">SOCKS5</span>
-                <code className="proxy-addr font-mono tabular-nums">127.0.0.1:{settings.socksPort}</code>
+                <code className="proxy-addr font-mono tabular-nums">{listenHost}:{settings.socksPort}</code>
                 <CopyButton
-                  value={`127.0.0.1:${settings.socksPort}`}
+                  value={`${listenHost}:${settings.socksPort}`}
                   label="Copy SOCKS5 proxy address"
                   text="Copy"
                   onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
@@ -324,14 +362,72 @@ function ConnectionTabImpl({
               </div>
               <div className="proxy-item">
                 <span className="proxy-proto">HTTP</span>
-                <code className="proxy-addr font-mono tabular-nums">127.0.0.1:{settings.httpPort}</code>
-                <CopyButton
-                  value={`127.0.0.1:${settings.httpPort}`}
-                  label="Copy HTTP proxy address"
-                  text="Copy"
-                  onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
-                />
+                {settings.httpProxyEnabled ? (
+                  <>
+                    <code className="proxy-addr font-mono tabular-nums">{listenHost}:{settings.httpPort}</code>
+                    <CopyButton
+                      value={`${listenHost}:${settings.httpPort}`}
+                      label="Copy HTTP proxy address"
+                      text="Copy"
+                      onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                    />
+                  </>
+                ) : (
+                  <span className="kv-value">Disabled</span>
+                )}
               </div>
+              {settings.torMode === "chain" && settings.protocol !== "tor-only" && (
+                <>
+                  <div className="proxy-item">
+                    <span className="proxy-proto">Tor SOCKS5</span>
+                    <code className="proxy-addr font-mono tabular-nums">{listenHost}:{settings.torBindPort}</code>
+                    <CopyButton
+                      value={`${listenHost}:${settings.torBindPort}`}
+                      label="Copy Tor SOCKS5 proxy address"
+                      text="Copy"
+                      onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                    />
+                  </div>
+                  {settings.torHttpPort !== null && (
+                    <div className="proxy-item">
+                      <span className="proxy-proto">Tor HTTP</span>
+                      <code className="proxy-addr font-mono tabular-nums">{listenHost}:{settings.torHttpPort}</code>
+                      <CopyButton
+                        value={`${listenHost}:${settings.torHttpPort}`}
+                        label="Copy Tor HTTP proxy address"
+                        text="Copy"
+                        onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+              {settings.psiphonMode === "chain" && settings.protocol !== "psiphon-only" && (
+                <>
+                  <div className="proxy-item">
+                    <span className="proxy-proto">Psiphon SOCKS5</span>
+                    <code className="proxy-addr font-mono tabular-nums">{listenHost}:{settings.psiphonBindPort}</code>
+                    <CopyButton
+                      value={`${listenHost}:{settings.psiphonBindPort}`}
+                      label="Copy Psiphon SOCKS5 proxy address"
+                      text="Copy"
+                      onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                    />
+                  </div>
+                  {settings.psiphonHttpPort !== null && (
+                    <div className="proxy-item">
+                      <span className="proxy-proto">Psiphon HTTP</span>
+                      <code className="proxy-addr font-mono tabular-nums">{listenHost}:{settings.psiphonHttpPort}</code>
+                      <CopyButton
+                        value={`${listenHost}:${settings.psiphonHttpPort}`}
+                        label="Copy Psiphon HTTP proxy address"
+                        text="Copy"
+                        onCopyFailed={() => appendLog({ level: "warn", message: "Clipboard copy failed" })}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           </section>
         </div>

@@ -1,32 +1,17 @@
-//! The persisted configuration: the `wire_enum!` vocabulary, the shape of
-//! `settings.json`, its validation, and the atomic on-disk read/write pair.
+//! Persisted configuration, validation, and 1-to-1 translation to official
+//! `CluvexStudio/Aether` v2.5.0 environment variables.
 use crate::acl::restrict_directory_acl;
 use crate::error::CommandError;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 #[cfg(windows)]
 use crate::autostart;
 
-/// A settings value drawn from a fixed vocabulary, with the wire format pinned.
-///
-/// Each of these used to be a `String` plus an allow-list in `validate_settings`,
-/// which is the worst of both: the list could hold a typo (`"thorogh"`) as a legal
-/// value, and it could disagree with what the UI offers — `ipVersion` accepted
-/// `v4/v6/ipv4/dual…` but *not* `"both"`, the exact string the Scanner's
-/// Dual-Stack option and the Settings row both send. The consequence was visible:
-/// a legitimate choice was rejected on save and hard-broke the Connect button
-/// while the identical label worked everywhere else.
-///
-/// Serialising always writes the canonical spelling, so the JSON on disk and in
-/// the IPC payloads is byte-for-byte what the React app already produces — no
-/// frontend change is needed. Deserialising accepts that spelling plus the legacy
-/// aliases that meant the same thing, and a value the vocabulary cannot name
-/// falls back to the variant `Settings::default()` would have produced rather
-/// than turning a stale config into a load error (a *non-string* is still a type
-/// error; `#[serde(default)]` is for absent keys, not for garbage).
 macro_rules! wire_enum {
     (
         $(#[$meta:meta])*
@@ -42,12 +27,10 @@ macro_rules! wire_enum {
         }
 
         impl $name {
-            /// The one spelling on the wire and in the child's environment.
             pub fn as_str(&self) -> &'static str {
                 match self { $( $name::$variant => $wire, )* }
             }
 
-            /// Canonical spelling plus the aliases that have always meant it.
             pub fn parse(raw: &str) -> Option<Self> {
                 let value = raw.trim().to_ascii_lowercase();
                 $(
@@ -58,7 +41,6 @@ macro_rules! wire_enum {
                 None
             }
 
-            /// Every value the type can hold, for error prose.
             pub const ALL: &'static [$name] = &[$( $name::$variant ),*];
         }
 
@@ -98,53 +80,40 @@ macro_rules! wire_enum {
 }
 
 wire_enum! {
-    /// Tunnel protocol the engine dials. `warp` is legacy but a shipped config can
-    /// hold it, so it stays representable rather than silently becoming `masque`.
     enum Protocol {
         Masque = "masque",
-        Wireguard = "wireguard",
-        Warp = "warp",
-        Gool = "gool",
+        Wg = "wg" | "wireguard" | "warp",
+        Gool = "gool" | "wiw",
+        GoolClassic = "gool-classic",
         Mim = "mim",
+        TorOnly = "tor-only",
+        PsiphonOnly = "psiphon-only",
     }
     default Masque
 }
 
 wire_enum! {
-    /// MASQUE inner transport. `auto` is the legacy "let the engine choose" value;
-    /// it is not the same statement as `h3`, so it keeps its own variant.
     enum TransportKind {
-        H3 = "h3",
+        H3 = "h3" | "auto",
         H2 = "h2",
-        Auto = "auto",
     }
-    default H2
+    default H3
 }
 
 wire_enum! {
-    /// Probe velocity profile — "Probe Velocity Profile" in the Settings UI.
-    ///
-    /// The set is the engine's (`turbo/balanced/thorough/stealth/ironclad`), not
-    /// the allow-list's, which also carried `fast`/`deep` as aliases, `auto` as a
-    /// non-value and `"thorogh"` as a typo. Aliases below are the ones with a
-    /// single established meaning; a misspelling is not an alias of anything.
     enum ScanMode {
         Turbo = "turbo" | "fast",
         Balanced = "balanced" | "auto",
         Thorough = "thorough" | "deep",
-        Stealth = "stealth" | "quiet",
-        Verified = "verified" | "proven",
+        Verified = "verified" | "proven" | "stealth" | "quiet",
         Ironclad = "ironclad" | "verify",
     }
     default Balanced
 }
 
 wire_enum! {
-    /// Address families to probe. `Dual` is the wire value `"both"` the UI has
-    /// always sent — `"dual"` and `"all"` are the engine's aliases for it.
     enum IpVersion {
-        Auto = "auto",
-        V4 = "v4" | "4" | "ipv4",
+        V4 = "v4" | "4" | "ipv4" | "auto",
         V6 = "v6" | "6" | "ipv6",
         Dual = "both" | "dual" | "all",
     }
@@ -152,81 +121,314 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// How the OS is pointed at the engine.
     enum RoutingMode {
+        SystemProxy = "system-proxy" | "system" | "tun" | "wintun",
         ProxyOnly = "proxy-only" | "proxy" | "none",
-        SystemProxy = "system-proxy" | "system",
-        Tun = "tun" | "wintun",
     }
     default SystemProxy
 }
 
+wire_enum! {
+    enum NoizeProfile {
+        Off = "off" | "none",
+        Light = "light" | "low",
+        Firewall = "firewall" | "default" | "medium",
+        Balanced = "balanced",
+        Gfw = "gfw" | "high",
+        Aggressive = "aggressive" | "heavy" | "max" | "custom",
+    }
+    default Firewall
+}
+
+wire_enum! {
+    enum OpenerMode {
+        Auto = "auto",
+        Stun = "stun",
+        QuicV2 = "quic-v2",
+        Off = "off",
+    }
+    default Auto
+}
+
+wire_enum! {
+    enum CarrierMode {
+        Off = "off",
+        Chain = "chain",
+        Reverse = "reverse",
+    }
+    default Off
+}
+
+wire_enum! {
+    enum TorBridgeMode {
+        Auto = "auto",
+        Force = "force",
+        Off = "off",
+    }
+    default Auto
+}
+
+wire_enum! {
+    enum TorRelayPorts {
+        Web = "web",
+        Any = "any",
+    }
+    default Web
+}
+
+wire_enum! {
+    enum PsiphonTransport {
+        Auto = "auto",
+        Cdn = "cdn",
+        Direct = "direct",
+    }
+    default Auto
+}
+
+wire_enum! {
+    enum PerfProfile {
+        Auto = "auto",
+        Low = "low",
+        Medium = "medium",
+        High = "high",
+    }
+    default Auto
+}
+
+wire_enum! {
+    enum CoreLogLevel {
+        Error = "error",
+        Warn = "warn",
+        Info = "info",
+        Debug = "debug",
+        Trace = "trace",
+    }
+    default Info
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-// A config written before a field existed must load with that field at its
-// default. Without this, one missing key failed the whole file: the shell reported
-// a hydration error, the UI ran on defaults, and the first save overwrote the
-// user's protocol, ports and obfuscation choices. Invalid values are still errors;
-// this covers absent keys only.
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    // Protocol & Discovery
     pub protocol: Protocol,
     pub transport: TransportKind,
     pub scan_mode: ScanMode,
     pub ip_version: IpVersion,
-    pub noize: String,
-    /// Custom obfuscation: junk packet count (when noize == custom).
-    pub noize_jc: u32,
-    /// Custom obfuscation: min junk size.
-    pub noize_jmin: u32,
-    /// Custom obfuscation: max junk size.
-    pub noize_jmax: u32,
-    /// Custom obfuscation: interval between junk packets (ms).
-    pub noize_interval_ms: u32,
+    pub quick_reconnect: bool,
+
+    // Peers
+    pub peer: String,
+    pub h2_peer: String,
+    pub wg_peer: String,
+    pub gool_peer: String,
+    pub wiw_outer: String,
+    pub wiw_inner: String,
+    pub mim_outer: String,
+    pub mim_inner: String,
+
+    // Foreign exit & NAT64
+    pub handshake_via: String,
+    pub nat64: String,
+    pub exit_loc: String,
+    pub exit_loc_secs: u32,
+
+    // Anti-DPI & Obfuscation
+    pub noize: NoizeProfile,
+    pub opener: OpenerMode,
+    pub no_quic_v2: bool,
+    pub fragment: bool,
+    pub fragment_size: String,
+    pub fragment_delay: String,
+    pub masque_sni: String,
+
+    // ECH & TLS
+    pub ech: String,
+    pub ech_dns: String,
+    pub ech_domain: String,
+    pub tls_verify: bool,
+    pub insecure: bool,
+    pub tls_ciphers: String,
+    pub tls13_ciphers: String,
+    pub tls_groups: String,
+    pub tls_key_shares: String,
+    pub tls_sigalgs: String,
+    pub tls_cert_compression: String,
+    pub tls_alps: String,
+    pub tls_trust_anchors: String,
+    pub tls_server_padding: Option<u16>,
+    pub disable_grease: bool,
+    pub enable_grease_sigalgs: bool,
+    pub enable_ech_grease: bool,
+    pub disable_ocsp_stapling: bool,
+    pub disable_sct: bool,
+    pub disable_session_ticket: bool,
+    pub disable_extension_permutation: bool,
+
+    // Tor
+    pub tor_mode: CarrierMode,
+    pub tor_bind_port: u16,
+    pub tor_http_port: Option<u16>,
+    pub tor_bridges: TorBridgeMode,
+    pub tor_custom_bridges: String,
+    pub tor_relays: String,
+    pub tor_relay_ports: TorRelayPorts,
+
+    // Psiphon
+    pub psiphon_mode: CarrierMode,
+    pub psiphon_bind_port: u16,
+    pub psiphon_http_port: Option<u16>,
+    pub psiphon_region: String,
+    pub psiphon_transport: PsiphonTransport,
+    pub psiphon_cdn_ips: String,
+    pub psiphon_cdn_sni: String,
+    pub psiphon_cdn_sets: String,
+    pub psiphon_config_path: String,
+    pub psiphon_server_entries_path: String,
+
+    // Routing rules & Upstream
+    pub route_block: String,
+    pub route_direct: String,
+    pub route_sniff: bool,
+    pub upstream: String,
+
+    // Zero Trust & WARP API
+    pub team: String,
+    pub access_email: String,
+    pub access_token: String,
+    pub access_client_id: String,
+    pub access_client_secret: String,
+    pub gateway: bool,
+    pub api_address: String,
+    pub api_host: String,
+    pub api_sni: String,
+
+    // Local listeners & Engine tuning
     pub routing_mode: RoutingMode,
+    pub bind_host: String,
     pub socks_port: u16,
+    pub http_proxy_enabled: bool,
     pub http_port: u16,
+    pub dns: String,
+    pub keepalive_secs: u32,
+    pub no_profile_retry: bool,
+    pub no_data_check: bool,
+    pub validate_secs: u32,
+    pub startup_secs: u32,
+    pub reconnect_secs: u32,
+    pub perf_profile: PerfProfile,
+    pub log_level: CoreLogLevel,
+
+    // Desktop shell
     pub start_minimized: bool,
     pub launch_at_login: bool,
     pub engine_path: String,
-    /// Forced peer endpoint (set by Scanner "Connect Direct").
-    #[serde(default)]
-    pub peer: String,
-    /// H3 anti-DPI: split the QUIC Initial ClientHello across two datagrams so
-    /// on-path DPI can't read the SNI from the first Initial packet.
-    #[serde(default)]
-    pub quic_initial_frag: bool,
-    /// H3 anti-DPI: bytes of ClientHello CRYPTO carried in the first Initial.
-    #[serde(default = "default_quic_frag_size")]
-    pub quic_initial_frag_size: u32,
-}
-
-fn default_quic_frag_size() -> u32 {
-    96
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             protocol: Protocol::Masque,
-            transport: TransportKind::H2,
-            // Prefer balanced over turbo: better edge RTT → higher throughput.
+            transport: TransportKind::H3,
             scan_mode: ScanMode::Balanced,
             ip_version: IpVersion::V4,
-            noize: "off".into(),
-            noize_jc: 5,
-            noize_jmin: 50,
-            noize_jmax: 128,
-            noize_interval_ms: 0,
+            quick_reconnect: true,
+
+            peer: String::new(),
+            h2_peer: String::new(),
+            wg_peer: String::new(),
+            gool_peer: String::new(),
+            wiw_outer: String::new(),
+            wiw_inner: String::new(),
+            mim_outer: String::new(),
+            mim_inner: String::new(),
+
+            handshake_via: String::new(),
+            nat64: "auto".into(),
+            exit_loc: String::new(),
+            exit_loc_secs: 60,
+
+            noize: NoizeProfile::Firewall,
+            opener: OpenerMode::Auto,
+            no_quic_v2: false,
+            fragment: false,
+            fragment_size: "8-16".into(),
+            fragment_delay: "2-10".into(),
+            masque_sni: "auto".into(),
+
+            ech: String::new(),
+            ech_dns: String::new(),
+            ech_domain: String::new(),
+            tls_verify: false,
+            insecure: false,
+            tls_ciphers: String::new(),
+            tls13_ciphers: String::new(),
+            tls_groups: String::new(),
+            tls_key_shares: String::new(),
+            tls_sigalgs: String::new(),
+            tls_cert_compression: String::new(),
+            tls_alps: String::new(),
+            tls_trust_anchors: String::new(),
+            tls_server_padding: None,
+            disable_grease: false,
+            enable_grease_sigalgs: false,
+            enable_ech_grease: false,
+            disable_ocsp_stapling: false,
+            disable_sct: false,
+            disable_session_ticket: false,
+            disable_extension_permutation: false,
+
+            tor_mode: CarrierMode::Off,
+            tor_bind_port: 1821,
+            tor_http_port: None,
+            tor_bridges: TorBridgeMode::Auto,
+            tor_custom_bridges: String::new(),
+            tor_relays: "auto".into(),
+            tor_relay_ports: TorRelayPorts::Web,
+
+            psiphon_mode: CarrierMode::Off,
+            psiphon_bind_port: 1822,
+            psiphon_http_port: None,
+            psiphon_region: String::new(),
+            psiphon_transport: PsiphonTransport::Auto,
+            psiphon_cdn_ips: String::new(),
+            psiphon_cdn_sni: String::new(),
+            psiphon_cdn_sets: String::new(),
+            psiphon_config_path: String::new(),
+            psiphon_server_entries_path: String::new(),
+
+            route_block: String::new(),
+            route_direct: String::new(),
+            route_sniff: true,
+            upstream: String::new(),
+
+            team: String::new(),
+            access_email: String::new(),
+            access_token: String::new(),
+            access_client_id: String::new(),
+            access_client_secret: String::new(),
+            gateway: false,
+            api_address: String::new(),
+            api_host: String::new(),
+            api_sni: String::new(),
+
             routing_mode: RoutingMode::SystemProxy,
+            bind_host: "127.0.0.1".into(),
             socks_port: 1819,
+            http_proxy_enabled: true,
             http_port: 1820,
+            dns: "1.1.1.1,1.0.0.1".into(),
+            keepalive_secs: 5,
+            no_profile_retry: false,
+            no_data_check: false,
+            validate_secs: 10,
+            startup_secs: 30,
+            reconnect_secs: 2,
+            perf_profile: PerfProfile::Auto,
+            log_level: CoreLogLevel::Info,
+
             start_minimized: false,
             launch_at_login: false,
             engine_path: String::new(),
-            peer: String::new(),
-            quic_initial_frag: false,
-            quic_initial_frag_size: 96,
         }
     }
 }
@@ -239,20 +441,10 @@ pub(crate) fn settings_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
     Ok(config_dir(app)?.join("settings.json"))
 }
 
-/// `--repair-proxy`: recovery entry point for a user whose system proxy still
-/// points at an engine that died. The app restores the registry state and exits
-/// instead of opening a window they would have to fight with. Reading argv is the
-/// same operation on every platform, so this is deliberately not `cfg`-gated:
-/// the call site in `setup` is not either, and gating it left the shell unable to
-/// compile for Linux and macOS, where CI never builds it.
 pub(crate) fn repair_proxy_requested() -> bool {
     std::env::args().any(|a| a == "--repair-proxy")
 }
 
-/// `--minimized`, the flag `autostart::set(true)` writes into the HKCU\Run value.
-/// Without it the launch-at-login path only ever consulted `start_minimized` from
-/// settings.json, so enabling autostart dropped a full window on the desktop at
-/// every logon.
 pub(crate) fn start_minimized_requested() -> bool {
     std::env::args().any(|a| a == "--minimized")
 }
@@ -261,8 +453,6 @@ pub(crate) fn proxy_recovery_path(app: &AppHandle) -> Result<PathBuf, CommandErr
     Ok(config_dir(app)?.join("proxy-recovery.json"))
 }
 
-/// Decode the contents of `settings.json`, distinguishing "absent" from
-/// "damaged". Public so the corruption path is unit-testable without an app.
 pub fn decode_settings_text(text: &str) -> Result<Settings, CommandError> {
     serde_json::from_str::<Settings>(text).map_err(|e| CommandError {
         code: "settings_corrupt",
@@ -271,13 +461,6 @@ pub fn decode_settings_text(text: &str) -> Result<Settings, CommandError> {
     })
 }
 
-/// Read the persisted settings.
-///
-/// A malformed file used to be folded into `Settings::default()` here, and the
-/// frontend's autosave (debounced at ~400 ms) then wrote those defaults back
-/// over the user's real protocol / ports / obfuscation settings. Absent is a
-/// first run and still yields defaults; *damaged* is now an error the UI can
-/// show and, crucially, gate its persist effect on.
 pub(crate) fn load_settings_file(app: &AppHandle) -> Result<Settings, CommandError> {
     let path = settings_path(app)?;
     match fs::read_to_string(&path) {
@@ -290,9 +473,6 @@ pub(crate) fn load_settings_file(app: &AppHandle) -> Result<Settings, CommandErr
     }
 }
 
-/// For readers that only *launch* something and never write the file back: a
-/// damaged settings.json must not disable the route sweep or the diagnostics
-/// export, but the reason has to be in the log rather than silent.
 pub(crate) fn load_settings_or_defaults(app: &AppHandle) -> Settings {
     load_settings_file(app).unwrap_or_else(|e| {
         eprintln!("settings unusable ({e}); continuing with defaults for this read");
@@ -300,16 +480,6 @@ pub(crate) fn load_settings_or_defaults(app: &AppHandle) -> Settings {
     })
 }
 
-/// Write `bytes` to `path` by way of an exclusively-created, uniquely named
-/// temporary file that is flushed before it is renamed into place.
-///
-/// The settings file and the proxy-recovery journal used to share a fixed
-/// `*.json.tmp` name written with `fs::write` and no `sync_all`: two writers (an
-/// autosave and a connect, or two shells over the same profile) interleaved into
-/// one temp file, and a rename could publish bytes that were still in the cache
-/// across a power loss — for `proxy-recovery.json` that is the only record of
-/// what the machine's proxy was before Aether touched it. Same discipline as the
-/// DPAPI envelope write. Public so the temp-file discipline is testable.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let file_name = path
@@ -328,8 +498,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            // Owner-only from the first byte: these files are written next to the
-            // DPAPI key where `restrict_directory_acl` is a no-op.
             opts.mode(0o600);
         }
         let mut file = opts.open(&tmp)?;
@@ -350,15 +518,6 @@ pub(crate) fn save_settings_file(app: &AppHandle, settings: &Settings) -> Result
     save_settings_at(&settings_path(app)?, settings)
 }
 
-/// `save_settings_file`'s body, by path so the refusal below is testable without
-/// an app.
-///
-/// A file that exists but does not decode is the user's only copy of their
-/// configuration; overwriting it turns a parse error into data loss. This is the
-/// guard the "refusing to overwrite it" message in [`decode_settings_text`] only
-/// ever promised: the tray's Connect fell back to the built-in defaults on a
-/// corrupt file and wrote them straight back. `NotFound` is a first run and is
-/// still allowed to create the file.
 pub fn save_settings_at(path: &Path, settings: &Settings) -> Result<(), CommandError> {
     match fs::read_to_string(path) {
         Ok(text) => {
@@ -379,127 +538,130 @@ pub fn save_settings_at(path: &Path, settings: &Settings) -> Result<(), CommandE
     write_atomic(path, &json).map_err(CommandError::from)
 }
 
-/// The obfuscation profile names the engine is willing to run. Shared by
-/// `validate_settings` (the Settings form) and the `scan` command: the scanner
-/// used to take `noize` straight from the webview into `AETHER_NOIZE`, so a
-/// profile could reach the engine's environment through a path that bypassed
-/// every rule this list encodes.
-pub const NOIZE_VOCABULARY: &[&str] = &[
-    "off",
-    "none",
-    "light",
-    "low",
-    "medium",
-    "balanced",
-    "firewall",
-    "default",
-    "high",
-    "gfw",
-    "max",
-    "aggressive",
-    "heavy",
-    "custom",
-];
-
-/// One reading of `noize` for a child environment: absent means "off", anything
-/// outside [`NOIZE_VOCABULARY`] is refused rather than forwarded.
-pub(crate) fn validated_noize(noize: Option<&str>) -> Result<&'static str, CommandError> {
-    let requested = noize.unwrap_or("off").trim();
-    NOIZE_VOCABULARY
-        .iter()
-        .find(|o| o.eq_ignore_ascii_case(requested))
-        .copied()
-        .ok_or_else(|| {
-            CommandError::validation(
-                "noize",
-                format!("noize must be one of: {}", NOIZE_VOCABULARY.join(", ")),
-            )
-        })
+fn validate_socket_field(field: &'static str, label: &str, raw: &str) -> Result<(), CommandError> {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && trimmed.parse::<SocketAddr>().is_err() {
+        return Err(CommandError::validation(
+            field,
+            format!("{label} must be ip:port or [ipv6]:port (got {trimmed})"),
+        ));
+    }
+    Ok(())
 }
 
 pub fn validate_settings(settings: &Settings) -> Result<(), CommandError> {
-    for (field, name, port) in [
-        ("httpPort", "HTTP", settings.http_port),
-        ("socksPort", "SOCKS5", settings.socks_port),
-    ] {
+    let bind = settings.bind_host.trim();
+    if bind != "127.0.0.1" && bind != "0.0.0.0" {
+        return Err(CommandError::validation(
+            "bindHost",
+            format!("bind host must be 127.0.0.1 or 0.0.0.0 (got {bind})"),
+        ));
+    }
+
+    if settings.routing_mode == RoutingMode::SystemProxy && !settings.http_proxy_enabled {
+        return Err(CommandError::validation(
+            "httpProxyEnabled",
+            "System Proxy mode requires the local HTTP proxy listener to be enabled",
+        ));
+    }
+
+    let mut active_ports: Vec<(&'static str, &str, u16)> = vec![("socksPort", "SOCKS5", settings.socks_port)];
+    if settings.http_proxy_enabled {
+        active_ports.push(("httpPort", "HTTP", settings.http_port));
+    }
+    if settings.tor_mode != CarrierMode::Off && settings.protocol != Protocol::TorOnly {
+        active_ports.push(("torBindPort", "Tor SOCKS5", settings.tor_bind_port));
+        if let Some(port) = settings.tor_http_port {
+            active_ports.push(("torHttpPort", "Tor HTTP", port));
+        }
+    }
+    if settings.psiphon_mode != CarrierMode::Off && settings.protocol != Protocol::PsiphonOnly {
+        active_ports.push(("psiphonBindPort", "Psiphon SOCKS5", settings.psiphon_bind_port));
+        if let Some(port) = settings.psiphon_http_port {
+            active_ports.push(("psiphonHttpPort", "Psiphon HTTP", port));
+        }
+    }
+
+    let mut seen_ports = HashSet::new();
+    for (field, label, port) in active_ports {
         if !(1024..=65535).contains(&port) {
             return Err(CommandError::validation(
                 field,
-                format!("{name} port must be 1024–65535 (got {port})"),
+                format!("{label} port must be 1024–65535 (got {port})"),
             ));
         }
-    }
-    if settings.http_port == settings.socks_port {
-        return Err(CommandError::validation(
-            "httpPort",
-            "HTTP and SOCKS5 ports must differ",
-        ));
-    }
-    let allow = |field: &'static str, val: &str, opts: &[&str]| -> Result<(), CommandError> {
-        if opts.iter().any(|o| o.eq_ignore_ascii_case(val.trim())) {
-            Ok(())
-        } else {
-            Err(CommandError::validation(
+        if !seen_ports.insert(port) {
+            return Err(CommandError::validation(
                 field,
-                format!("{field} must be one of: {}", opts.join(", ")),
-            ))
+                format!("{label} port {port} collides with another active listener port"),
+            ));
         }
-    };
-    allow("noize", &settings.noize, NOIZE_VOCABULARY)?;
-    if !settings.peer.trim().is_empty()
-        && settings
-            .peer
-            .trim()
-            .parse::<std::net::SocketAddr>()
-            .is_err()
-    {
+    }
+
+    if settings.tor_mode == CarrierMode::Reverse && settings.psiphon_mode == CarrierMode::Reverse {
         return Err(CommandError::validation(
-            "peer",
-            format!(
-                "custom endpoint must be ip:port or [ipv6]:port (got {})",
-                settings.peer.trim()
-            ),
+            "torMode",
+            "Tor and Psiphon cannot both carry the tunnel (pick one reverse carrier, or put the other inside)",
         ));
     }
-    if settings.noize.eq_ignore_ascii_case("custom") {
-        if settings.noize_jmax < settings.noize_jmin {
+
+    if (settings.tor_mode == CarrierMode::Reverse || settings.psiphon_mode == CarrierMode::Reverse)
+        && matches!(settings.protocol, Protocol::Wg | Protocol::GoolClassic)
+    {
+        return Err(CommandError::validation(
+            "protocol",
+            "Tor/Psiphon reverse carry TCP only; use MASQUE, Gool, or MASQUE-in-MASQUE",
+        ));
+    }
+
+    if !settings.handshake_via.trim().is_empty() {
+        if !matches!(settings.protocol, Protocol::Masque | Protocol::Gool | Protocol::Mim) {
             return Err(CommandError::validation(
-                "noizeJmax",
-                "custom obfuscation: max size must be >= min size",
+                "handshakeVia",
+                "Handshake-via only applies to MASQUE, Gool, or MASQUE-in-MASQUE",
             ));
         }
-        if settings.noize_jc > 64 {
+        if settings.transport != TransportKind::H3 {
             return Err(CommandError::validation(
-                "noizeJc",
-                format!(
-                    "custom obfuscation: junk packet count must be <= 64 (got {})",
-                    settings.noize_jc
-                ),
+                "handshakeVia",
+                "Handshake-via requires HTTP/3 (QUIC), not HTTP/2",
             ));
         }
-        if settings.noize_jmax > 2048 {
+        if settings.ip_version == IpVersion::V6 {
             return Err(CommandError::validation(
-                "noizeJmax",
-                format!(
-                    "custom obfuscation: max size must be <= 2048 (got {})",
-                    settings.noize_jmax
-                ),
-            ));
-        }
-        if settings.noize_interval_ms > 5000 {
-            return Err(CommandError::validation(
-                "noizeIntervalMs",
-                format!(
-                    "custom obfuscation: interval must be <= 5000 ms (got {})",
-                    settings.noize_interval_ms
-                ),
+                "handshakeVia",
+                "Handshake-via does not support IPv6-only mode",
             ));
         }
     }
-    if settings.routing_mode != RoutingMode::Tun
-        && !settings.engine_path.trim().is_empty()
-        && !Path::new(settings.engine_path.trim()).is_file()
+
+    for (field, label, val) in [
+        ("peer", "Pinned endpoint", settings.peer.as_str()),
+        ("h2Peer", "H2 peer", settings.h2_peer.as_str()),
+        ("wgPeer", "WireGuard peer", settings.wg_peer.as_str()),
+        ("goolPeer", "Gool inner peer", settings.gool_peer.as_str()),
+        ("wiwOuter", "Classic Gool outer peer", settings.wiw_outer.as_str()),
+        ("wiwInner", "Classic Gool inner peer", settings.wiw_inner.as_str()),
+        ("mimOuter", "MiM outer peer", settings.mim_outer.as_str()),
+        ("mimInner", "MiM inner peer", settings.mim_inner.as_str()),
+    ] {
+        validate_socket_field(field, label, val)?;
+    }
+
+    let upstream = settings.upstream.trim();
+    if !upstream.is_empty()
+        && !upstream.starts_with("socks5://")
+        && !upstream.starts_with("socks5h://")
+        && !upstream.starts_with("http://")
+        && !upstream.starts_with("https://")
     {
+        return Err(CommandError::validation(
+            "upstream",
+            "Upstream proxy must start with socks5://, socks5h://, http://, or https://",
+        ));
+    }
+
+    if !settings.engine_path.trim().is_empty() && !Path::new(settings.engine_path.trim()).is_file() {
         return Err(CommandError::validation(
             "enginePath",
             format!(
@@ -511,8 +673,249 @@ pub fn validate_settings(settings: &Settings) -> Result<(), CommandError> {
     Ok(())
 }
 
-/// Strict enum check at the IPC boundary so misspelled or unsupported strings
-/// sent from the frontend aren't silently coerced before saving.
+/// Pure mapping from `Settings` to official `CluvexStudio/Aether` environment variables.
+pub fn build_engine_env(settings: &Settings, config_dir: &Path) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    macro_rules! push {
+        ($k:expr, $v:expr) => {
+            env.push(($k.to_string(), $v))
+        };
+    }
+    macro_rules! push_nonempty {
+        ($k:expr, $v:expr) => {{
+            let t = $v.trim();
+            if !t.is_empty() {
+                env.push(($k.to_string(), t.to_string()));
+            }
+        }};
+    }
+
+    let bind_host = settings.bind_host.trim();
+    let listen_host = if bind_host.is_empty() { "127.0.0.1" } else { bind_host };
+
+    push!("AETHER_CONFIG", config_dir.join("aether.toml").to_string_lossy().into_owned());
+    push!("AETHER_SOCKS", format!("{listen_host}:{}", settings.socks_port));
+    if settings.http_proxy_enabled {
+        push!("AETHER_HTTP_PROXY", format!("{listen_host}:{}", settings.http_port));
+    }
+
+    // Live stats every 2s so the GUI renders throughput & uptime directly from core output.
+    push!("AETHER_STATS", "1".into());
+    push!("AETHER_STATS_SECS", "2".into());
+    push!("AETHER_LOG_LEVEL", settings.log_level.as_str().into());
+    if settings.perf_profile != PerfProfile::Auto {
+        push!("AETHER_PERF_PROFILE", settings.perf_profile.as_str().into());
+    }
+
+    match settings.protocol {
+        Protocol::TorOnly => {
+            push!("AETHER_TOR", "only".into());
+        }
+        Protocol::PsiphonOnly => {
+            push!("AETHER_PSIPHON", "only".into());
+        }
+        Protocol::GoolClassic => {
+            push!("AETHER_PROTOCOL", "gool".into());
+            push!("AETHER_GOOL_MODE", "classic".into());
+        }
+        other => {
+            push!("AETHER_PROTOCOL", other.as_str().into());
+        }
+    }
+
+    push!(
+        "AETHER_MASQUE_HTTP2",
+        if settings.transport == TransportKind::H2 { "1" } else { "0" }.into()
+    );
+    push!("AETHER_SCAN", settings.scan_mode.as_str().into());
+    push!("AETHER_IP", settings.ip_version.as_str().into());
+    push!(
+        "AETHER_QUICK_RECONNECT",
+        if settings.quick_reconnect { "1" } else { "0" }.into()
+    );
+    push!("AETHER_NOIZE", settings.noize.as_str().into());
+
+    // Peers
+    push_nonempty!("AETHER_PEER", &settings.peer);
+    push_nonempty!("AETHER_MASQUE_H2_PEER", &settings.h2_peer);
+    push_nonempty!("AETHER_WG_PEER", &settings.wg_peer);
+    push_nonempty!("AETHER_GOOL_INNER", &settings.gool_peer);
+    push_nonempty!("AETHER_WIW_OUTER_PEER", &settings.wiw_outer);
+    push_nonempty!("AETHER_WIW_INNER_PEER", &settings.wiw_inner);
+    push_nonempty!("AETHER_MIM_OUTER_PEER", &settings.mim_outer);
+    push_nonempty!("AETHER_MIM_INNER_PEER", &settings.mim_inner);
+
+    // Foreign exit & NAT64
+    push_nonempty!("AETHER_HANDSHAKE_VIA", &settings.handshake_via);
+    push_nonempty!("AETHER_NAT64", &settings.nat64);
+    push_nonempty!("AETHER_EXIT_LOC", &settings.exit_loc);
+    if !settings.exit_loc.trim().is_empty() && settings.exit_loc_secs > 0 {
+        push!("AETHER_EXIT_LOC_SECS", settings.exit_loc_secs.to_string());
+    }
+
+    // Anti-DPI & Obfuscation
+    push!("AETHER_OPENER", settings.opener.as_str().into());
+    if settings.no_quic_v2 {
+        push!("AETHER_QUIC_V2", "0".into());
+    }
+    push!(
+        "AETHER_MASQUE_H2_FRAGMENT",
+        if settings.fragment { "1" } else { "0" }.into()
+    );
+    if settings.fragment {
+        push_nonempty!("AETHER_MASQUE_H2_FRAGMENT_SIZE", &settings.fragment_size);
+        push_nonempty!("AETHER_MASQUE_H2_FRAGMENT_DELAY", &settings.fragment_delay);
+    }
+    push_nonempty!("AETHER_MASQUE_SNI", &settings.masque_sni);
+
+    // ECH & TLS
+    push_nonempty!("AETHER_ECH", &settings.ech);
+    push_nonempty!("AETHER_ECH_DNS", &settings.ech_dns);
+    push_nonempty!("AETHER_ECH_DOMAIN", &settings.ech_domain);
+    if settings.tls_verify {
+        push!("AETHER_TLS_VERIFY", "1".into());
+    }
+    if settings.insecure {
+        push!("AETHER_INSECURE", "1".into());
+    }
+    push_nonempty!("AETHER_TLS_CIPHERS", &settings.tls_ciphers);
+    push_nonempty!("AETHER_TLS13_CIPHERS", &settings.tls13_ciphers);
+    push_nonempty!("AETHER_TLS_GROUPS", &settings.tls_groups);
+    push_nonempty!("AETHER_TLS_KEY_SHARES", &settings.tls_key_shares);
+    push_nonempty!("AETHER_TLS_SIGALGS", &settings.tls_sigalgs);
+    push_nonempty!("AETHER_TLS_CERT_COMPRESSION", &settings.tls_cert_compression);
+    push_nonempty!("AETHER_TLS_ALPS", &settings.tls_alps);
+    push_nonempty!("AETHER_TLS_TRUST_ANCHORS", &settings.tls_trust_anchors);
+    if let Some(pad) = settings.tls_server_padding {
+        push!("AETHER_TLS_SERVER_PADDING", pad.to_string());
+    }
+    if settings.disable_grease {
+        push!("AETHER_DISABLE_GREASE", "1".into());
+    }
+    if settings.enable_grease_sigalgs {
+        push!("AETHER_ENABLE_GREASE_SIGALGS", "1".into());
+    }
+    if settings.enable_ech_grease {
+        push!("AETHER_ENABLE_ECH_GREASE", "1".into());
+    }
+    if settings.disable_ocsp_stapling {
+        push!("AETHER_DISABLE_OCSP_STAPLING", "1".into());
+    }
+    if settings.disable_sct {
+        push!("AETHER_DISABLE_SCT", "1".into());
+    }
+    if settings.disable_session_ticket {
+        push!("AETHER_DISABLE_SESSION_TICKET", "1".into());
+    }
+    if settings.disable_extension_permutation {
+        push!("AETHER_DISABLE_EXTENSION_PERMUTATION", "1".into());
+    }
+
+    // Tor
+    if settings.tor_mode != CarrierMode::Off && settings.protocol != Protocol::TorOnly {
+        push!("AETHER_TOR", settings.tor_mode.as_str().into());
+        push!("AETHER_TOR_BIND", format!("{listen_host}:{}", settings.tor_bind_port));
+        if let Some(port) = settings.tor_http_port {
+            push!("AETHER_TOR_HTTP", format!("{listen_host}:{port}"));
+        }
+    }
+    if settings.tor_mode != CarrierMode::Off || settings.protocol == Protocol::TorOnly {
+        push!("AETHER_TOR_DIR", config_dir.join("tor").to_string_lossy().into_owned());
+        match settings.tor_bridges {
+            TorBridgeMode::Force => push!("AETHER_TOR_BRIDGES", "auto".into()),
+            TorBridgeMode::Off => push!("AETHER_TOR_BRIDGES", "off".into()),
+            TorBridgeMode::Auto => {}
+        }
+        if !settings.tor_custom_bridges.trim().is_empty() {
+            push!(
+                "AETHER_TOR_BRIDGE_FILE",
+                config_dir.join("tor-bridges.txt").to_string_lossy().into_owned()
+            );
+        }
+        push_nonempty!("AETHER_TOR_RELAYS", &settings.tor_relays);
+        push!("AETHER_TOR_RELAY_PORTS", settings.tor_relay_ports.as_str().into());
+    }
+
+    // Psiphon
+    if settings.psiphon_mode != CarrierMode::Off && settings.protocol != Protocol::PsiphonOnly {
+        push!("AETHER_PSIPHON", settings.psiphon_mode.as_str().into());
+        push!(
+            "AETHER_PSIPHON_BIND",
+            format!("{listen_host}:{}", settings.psiphon_bind_port)
+        );
+        if let Some(port) = settings.psiphon_http_port {
+            push!("AETHER_PSIPHON_HTTP", format!("{listen_host}:{port}"));
+        }
+    }
+    if settings.psiphon_mode != CarrierMode::Off || settings.protocol == Protocol::PsiphonOnly {
+        push!(
+            "AETHER_PSIPHON_DIR",
+            config_dir.join("psiphon").to_string_lossy().into_owned()
+        );
+        push_nonempty!("AETHER_PSIPHON_REGION", &settings.psiphon_region);
+        push!("AETHER_PSIPHON_MODE", settings.psiphon_transport.as_str().into());
+        push_nonempty!("AETHER_PSIPHON_CDN_IPS", &settings.psiphon_cdn_ips);
+        push_nonempty!("AETHER_PSIPHON_CDN_SNI", &settings.psiphon_cdn_sni);
+        push_nonempty!("AETHER_PSIPHON_CDN_SETS", &settings.psiphon_cdn_sets);
+        push_nonempty!("AETHER_PSIPHON_CONFIG", &settings.psiphon_config_path);
+        push_nonempty!(
+            "AETHER_PSIPHON_SERVER_ENTRIES",
+            &settings.psiphon_server_entries_path
+        );
+    }
+
+    // Routing rules & Upstream
+    if !settings.route_block.trim().is_empty() || !settings.route_direct.trim().is_empty() {
+        push!(
+            "AETHER_ROUTES_FILE",
+            config_dir.join("routes.txt").to_string_lossy().into_owned()
+        );
+    }
+    if !settings.route_sniff {
+        push!("AETHER_ROUTE_SNIFF", "0".into());
+    }
+    push_nonempty!("AETHER_UPSTREAM", &settings.upstream);
+
+    // Zero Trust & WARP API
+    push_nonempty!("AETHER_TEAM", &settings.team);
+    push_nonempty!("AETHER_ACCESS_EMAIL", &settings.access_email);
+    push_nonempty!("AETHER_ACCESS_TOKEN", &settings.access_token);
+    push_nonempty!("AETHER_ACCESS_CLIENT_ID", &settings.access_client_id);
+    push_nonempty!("AETHER_ACCESS_CLIENT_SECRET", &settings.access_client_secret);
+    if settings.gateway {
+        push!("AETHER_GATEWAY", "1".into());
+    }
+    push_nonempty!("AETHER_API_ADDRESS", &settings.api_address);
+    push_nonempty!("AETHER_API_HOST", &settings.api_host);
+    push_nonempty!("AETHER_API_SNI", &settings.api_sni);
+
+    // Tuning
+    push_nonempty!("AETHER_DNS", &settings.dns);
+    if settings.keepalive_secs > 0 {
+        push!("AETHER_WG_KEEPALIVE", settings.keepalive_secs.to_string());
+    }
+    if settings.no_profile_retry {
+        push!("AETHER_WG_NO_PROFILE_RETRY", "1".into());
+    }
+    if settings.no_data_check {
+        push!("AETHER_MASQUE_NO_DATA_CHECK", "1".into());
+        push!("AETHER_WG_NO_DATA_CHECK", "1".into());
+    }
+    if settings.validate_secs > 0 {
+        push!("AETHER_MASQUE_VALIDATE_SECS", settings.validate_secs.to_string());
+        push!("AETHER_WG_VALIDATE_SECS", settings.validate_secs.to_string());
+    }
+    if settings.startup_secs > 0 {
+        push!("AETHER_MASQUE_STARTUP_SECS", settings.startup_secs.to_string());
+    }
+    if settings.reconnect_secs > 0 {
+        push!("AETHER_MASQUE_RECONNECT_SECS", settings.reconnect_secs.to_string());
+        push!("AETHER_WG_RECONNECT_SECS", settings.reconnect_secs.to_string());
+    }
+
+    env
+}
+
 pub(crate) fn parse_ipc_settings(raw: serde_json::Value) -> Result<Settings, CommandError> {
     type FieldCheck = (&'static str, fn(&str) -> Option<()>);
     if let Some(obj) = raw.as_object() {
@@ -522,6 +925,10 @@ pub(crate) fn parse_ipc_settings(raw: serde_json::Value) -> Result<Settings, Com
             ("scanMode", |s| ScanMode::parse(s).map(|_| ())),
             ("ipVersion", |s| IpVersion::parse(s).map(|_| ())),
             ("routingMode", |s| RoutingMode::parse(s).map(|_| ())),
+            ("noize", |s| NoizeProfile::parse(s).map(|_| ())),
+            ("opener", |s| OpenerMode::parse(s).map(|_| ())),
+            ("torMode", |s| CarrierMode::parse(s).map(|_| ())),
+            ("psiphonMode", |s| CarrierMode::parse(s).map(|_| ())),
         ];
         for &(key, checker) in checks {
             if let Some(val) = obj.get(key).and_then(|v| v.as_str()) {
@@ -542,8 +949,6 @@ pub(crate) fn parse_ipc_settings(raw: serde_json::Value) -> Result<Settings, Com
     })
 }
 
-/// Quarantine an unreadable settings.json to `settings.corrupt-<ts>.json` and
-/// write fresh defaults cleanly.
 pub(crate) fn reset_corrupt_settings_blocking(app: AppHandle) -> Result<Settings, CommandError> {
     let path = settings_path(&app)?;
     if path.exists() {
@@ -565,8 +970,6 @@ pub(crate) fn reset_corrupt_settings_blocking(app: AppHandle) -> Result<Settings
     Ok(defaults)
 }
 
-/// `save_settings`'s body: it runs `icacls` on the config directory and writes the
-/// registry Run key, both of which are child-process waits.
 pub(crate) fn save_settings_blocking(
     app: AppHandle,
     settings: Settings,
@@ -578,12 +981,6 @@ pub(crate) fn save_settings_blocking(
     Ok(())
 }
 
-/// The settings that decide what the engine actually does, on one line.
-///
-/// Every driver of the engine — the window's Connect, the tray's Connect, an exit
-/// teardown — has to name what it started, because the tray can only see the file
-/// while the form can hold unsaved edits. A log line that says "started with the
-/// saved settings" without saying *which* is not evidence of anything.
 pub fn describe_settings(settings: &Settings) -> String {
     let peer = if settings.peer.trim().is_empty() {
         "none"
@@ -604,9 +1001,6 @@ pub fn describe_settings(settings: &Settings) -> String {
     )
 }
 
-/// How stale the copy on disk is: the answer to "did the window's last edit make
-/// it into the file this action just read?", which is the only form in which the
-/// tray-vs-form disagreement can be diagnosed after the fact.
 pub(crate) fn settings_age(app: &AppHandle) -> String {
     let Ok(path) = settings_path(app) else {
         return "at an unresolved location".into();
@@ -614,8 +1008,6 @@ pub(crate) fn settings_age(app: &AppHandle) -> String {
     match fs::metadata(&path).and_then(|m| m.modified()) {
         Ok(at) => {
             let Ok(elapsed) = at.elapsed() else {
-                // A clock in the future (a DST/NTP correction after the write) says
-                // nothing about age except that the stamp is not trustworthy.
                 return "with a timestamp this clock cannot age".into();
             };
             let secs = elapsed.as_secs();
@@ -628,16 +1020,10 @@ pub(crate) fn settings_age(app: &AppHandle) -> String {
             };
             format!("{span} ago")
         }
-        // No file at all is a first run, not a stale read — and the defaults the
-        // caller is about to use were never seen by the user.
         Err(_) => "never (no settings.json on disk yet)".into(),
     }
 }
 
-/// The fields two settings values disagree on, by the name the frontend uses.
-///
-/// The names match `Settings`' camelCase serialisation so a user can point at the
-/// row in the form that differs.
 pub fn settings_differences(a: &Settings, b: &Settings) -> Vec<&'static str> {
     let mut out = Vec::new();
     macro_rules! cmp {
@@ -651,21 +1037,11 @@ pub fn settings_differences(a: &Settings, b: &Settings) -> Vec<&'static str> {
     cmp!("transport", a.transport, b.transport);
     cmp!("scanMode", a.scan_mode, b.scan_mode);
     cmp!("ipVersion", a.ip_version, b.ip_version);
-    cmp!("noize", a.noize.trim(), b.noize.trim());
-    cmp!("noizeJc", a.noize_jc, b.noize_jc);
-    cmp!("noizeJmin", a.noize_jmin, b.noize_jmin);
-    cmp!("noizeJmax", a.noize_jmax, b.noize_jmax);
-    cmp!("noizeIntervalMs", a.noize_interval_ms, b.noize_interval_ms);
+    cmp!("noize", a.noize, b.noize);
     cmp!("routingMode", a.routing_mode, b.routing_mode);
     cmp!("socksPort", a.socks_port, b.socks_port);
     cmp!("httpPort", a.http_port, b.http_port);
     cmp!("enginePath", a.engine_path.trim(), b.engine_path.trim());
     cmp!("peer", a.peer.trim(), b.peer.trim());
-    cmp!("quicInitialFrag", a.quic_initial_frag, b.quic_initial_frag);
-    cmp!(
-        "quicInitialFragSize",
-        a.quic_initial_frag_size,
-        b.quic_initial_frag_size
-    );
     out
 }

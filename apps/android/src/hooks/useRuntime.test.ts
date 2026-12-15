@@ -40,7 +40,7 @@ describe("android useRuntime hook", () => {
   it("applies loaded settings when get_settings succeeds", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "get_settings") {
-        return { protocol: "wireguard", socksPort: 9050 };
+        return { protocol: "wg", socksPort: 9050 };
       }
       if (cmd === "get_state") return null;
       if (cmd === "is_admin") return false;
@@ -55,7 +55,7 @@ describe("android useRuntime hook", () => {
     });
 
     expect(result.current.settingsLoadError).toBe(false);
-    expect(result.current.settings.protocol).toBe("wireguard");
+    expect(result.current.settings.protocol).toBe("wg");
     expect(result.current.settings.socksPort).toBe(9050);
   });
 
@@ -108,7 +108,7 @@ describe("android useRuntime hook", () => {
     expect(result.current.settingsLoadError).toBe(true);
   });
 
-  it("keeps the carrier unchanged until the connect it chose actually lands", async () => {
+  it("does not publish an endpoint until the session reaches connected", async () => {
     let rejectConnect: (e: unknown) => void = () => {};
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "get_settings") return { protocol: "masque", transport: "h2", peer: "" };
@@ -126,11 +126,9 @@ describe("android useRuntime hook", () => {
 
     let attempt: Promise<void> = Promise.resolve();
     await act(async () => {
-      attempt = result.current.connectToPeer("9.9.9.9:443", "wireguard", "h3");
+      attempt = result.current.toggleConnection();
     });
 
-    // Nothing has been reached yet, so no address may be presented as carrying
-    // traffic — the endpoint used to be published the moment the dial started.
     expect(result.current.runtime.status).toBe("connecting");
     expect(result.current.runtime.endpoint).toBeNull();
 
@@ -139,11 +137,6 @@ describe("android useRuntime hook", () => {
       await attempt;
     });
 
-    // The optimistic commit is rolled back: a direct connect that never came up
-    // must not leave the user's carrier protocol rewritten and saved.
-    expect(result.current.settings.protocol).toBe("masque");
-    expect(result.current.settings.transport).toBe("h2");
-    expect(result.current.settings.peer).toBe("");
     expect(result.current.runtime.status).toBe("error");
   });
 
@@ -155,8 +148,8 @@ describe("android useRuntime hook", () => {
       if (cmd === "save_settings") {
         throw new IpcRejection({
           code: "validation",
-          message: "custom obfuscation: max size must be <= 2048 (got 4000)",
-          field: "noizeJmax",
+          message: "HTTP port must be 1024-65535",
+          field: "httpPort",
         });
       }
       return null;
@@ -166,15 +159,15 @@ describe("android useRuntime hook", () => {
     await waitFor(() => expect(result.current.settingsLoaded).toBe(true));
 
     act(() => {
-      result.current.patchSettings({ noize: "custom", noizeJmax: 4000 });
+      result.current.patchSettings({ exitLocSecs: 5 });
     });
 
     await waitFor(() => expect(result.current.saveError).not.toBeNull());
     expect(result.current.saveError?.code).toBe("validation");
-    expect(result.current.saveError?.field).toBe("noizeJmax");
+    expect(result.current.saveError?.field).toBe("httpPort");
 
     act(() => {
-      result.current.patchSettings({ noizeJmax: 128 });
+      result.current.patchSettings({ exitLocSecs: 60 });
     });
     expect(result.current.saveError).toBeNull();
   });

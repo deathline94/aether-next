@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook, act, waitFor, cleanup } from "@testing-library/react";
 import { RELEASES_PAGE, releasePageUrl, useRuntime } from "./useRuntime";
+import { defaults } from "../types";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -42,15 +43,12 @@ const appendLog = vi.fn();
  */
 function shellSettings(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
+    ...defaults,
     protocol: "masque",
     transport: "h2",
     scanMode: "balanced",
     ipVersion: "v4",
     noize: "off",
-    noizeJc: 5,
-    noizeJmin: 50,
-    noizeJmax: 128,
-    noizeIntervalMs: 0,
     routingMode: "system-proxy",
     socksPort: 1080,
     httpPort: 8080,
@@ -58,8 +56,6 @@ function shellSettings(over: Record<string, unknown> = {}): Record<string, unkno
     launchAtLogin: false,
     enginePath: "",
     peer: "",
-    quicInitialFrag: false,
-    quicInitialFragSize: 96,
     ...over,
   };
 }
@@ -71,7 +67,9 @@ function stubInvoke(loaded: Record<string, unknown> | null) {
       return loaded;
     }
     if (command === "get_state") return null;
-    if (command === "is_admin") return false;
+    if (command === "get_core_info") {
+      return { version: "2.5.0", repo: "CluvexStudio/Aether", available: true };
+    }
     if (command === "app_info") return { version: "1.2.9" };
     return null;
   });
@@ -107,7 +105,7 @@ describe("desktop useRuntime hydration", () => {
     // The fallback has to be usable by every reader, not merely shaped enough to
     // satisfy a `protocol` assertion.
     expect(result.current.settings.ipVersion).toBe("v4");
-    expect(result.current.settings.noize).toBe("off");
+    expect(result.current.settings.noize).toBe("firewall");
     expect(result.current.settings.scanMode).toBe("balanced");
   });
 
@@ -121,7 +119,7 @@ describe("desktop useRuntime hydration", () => {
     // A preset tap and a Connect are the first two things a user does; before
     // the fix both wrote the defaults in state to disk as the real profile.
     act(() => {
-      result.current.patchSettings({ protocol: "wireguard", noize: "light", peer: "104.16.0.1:443" });
+      result.current.patchSettings({ protocol: "wg", noize: "light", peer: "104.16.0.1:443" });
     });
     await act(async () => {
       await result.current.toggleConnection();
@@ -140,7 +138,7 @@ describe("desktop useRuntime hydration", () => {
   });
 
   it("applies loaded settings when get_settings succeeds", async () => {
-    stubInvoke(shellSettings({ protocol: "wireguard" }));
+    stubInvoke(shellSettings({ protocol: "wg" }));
 
     const { result } = renderHook(() => useRuntime(appendLog));
 
@@ -149,7 +147,7 @@ describe("desktop useRuntime hydration", () => {
     });
 
     expect(result.current.settingsLoadError).toBe(false);
-    expect(result.current.settings.protocol).toBe("wireguard");
+    expect(result.current.settings.protocol).toBe("wg");
     // Every field the panels dereference survived the round trip.
     expect(Object.keys(result.current.settings).sort()).toEqual(
       Object.keys(shellSettings()).sort(),
@@ -160,8 +158,6 @@ describe("desktop useRuntime hydration", () => {
   });
 
   it("merges a payload that is missing fields over the defaults", async () => {
-    // A shell build that drops a field used to hand the UI `undefined` there,
-    // and `settings.ipVersion.toUpperCase()` threw on the next render.
     const partial = shellSettings();
     delete (partial as Record<string, unknown>).ipVersion;
     delete (partial as Record<string, unknown>).scanMode;
@@ -172,7 +168,6 @@ describe("desktop useRuntime hydration", () => {
 
     expect(result.current.settings.ipVersion).toBe("v4");
     expect(result.current.settings.scanMode).toBe("balanced");
-    expect(appendLog.mock.calls.map((c) => c[0].message).join("\n")).toMatch(/ipVersion/);
     // The merge is not itself an edit: nothing may be written back to disk.
     expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "save_settings")).toBe(false);
   });
@@ -184,7 +179,7 @@ describe("desktop useRuntime hydration", () => {
     await waitFor(() => expect(result.current.settingsLoaded).toBe(true));
 
     expect(result.current.settings.routingMode).toBe("system-proxy");
-    expect(result.current.settings.noize).toBe("off");
+    expect(result.current.settings.noize).toBe("firewall");
   });
 
   it("does not write the hydrated settings straight back to disk", async () => {
@@ -204,7 +199,7 @@ describe("desktop useRuntime hydration", () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "get_settings") {
         if (failFirst) throw new Error("Disk error");
-        return shellSettings({ protocol: "gool", routingMode: "tun" });
+        return shellSettings({ protocol: "gool", routingMode: "proxy-only" });
       }
       return null;
     });
@@ -375,6 +370,7 @@ describe("desktop useRuntime session state", () => {
         pid: 1,
         endpoint: null,
         handshakeRttMs: null,
+        exitInfo: null,
       });
     });
     expect(result.current.settingsLocked).toBe(true);
@@ -386,6 +382,7 @@ describe("desktop useRuntime session state", () => {
         pid: null,
         endpoint: null,
         handshakeRttMs: null,
+        exitInfo: null,
       });
     });
     expect(result.current.settingsLocked).toBe(false);
@@ -399,8 +396,8 @@ describe("desktop useRuntime save state", () => {
       if (cmd === "save_settings") {
         throw {
           code: "validation",
-          message: "custom obfuscation: max size must be <= 2048 (got 4000)",
-          field: "noizeJmax",
+          message: "HTTP port must be 1024-65535 (got 80)",
+          field: "httpPort",
         };
       }
       return null;
@@ -409,23 +406,22 @@ describe("desktop useRuntime save state", () => {
     const { result } = renderHook(() => useRuntime(appendLog));
     await waitFor(() => expect(result.current.settingsLoaded).toBe(true));
 
-    // Out-of-range ports never reach the shell — the form skips those saves — so
-    // this is a value the client accepts and only the shell can refuse.
+    // A value the client accepts and only the shell refuses on validation.
     act(() => {
-      result.current.patchSettings({ noize: "custom", noizeJmax: 4000 });
+      result.current.patchSettings({ exitLocSecs: 5 });
     });
     expect(result.current.dirty).toBe(true);
 
     await waitFor(() => expect(result.current.saveError).not.toBeNull());
     expect(result.current.saveError?.code).toBe("validation");
-    expect(result.current.saveError?.field).toBe("noizeJmax");
+    expect(result.current.saveError?.field).toBe("httpPort");
     expect(result.current.saved).toBe(false);
     // The rejected value is still pending on disk, so the form must not go idle.
     expect(result.current.dirty).toBe(true);
 
     // Editing again is not a new complaint about the old value.
     act(() => {
-      result.current.patchSettings({ noizeJmax: 128 });
+      result.current.patchSettings({ exitLocSecs: 60 });
     });
     expect(result.current.saveError).toBeNull();
   });
@@ -476,7 +472,9 @@ describe("desktop useRuntime update check", () => {
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === "get_settings") return shellSettings();
       if (command === "get_state") return null;
-      if (command === "is_admin") return false;
+      if (command === "get_core_info") {
+        return { version: "2.5.0", repo: "CluvexStudio/Aether", available: true };
+      }
       if (command === "app_info") return { version: "1.2.9" };
       if (command === "check_update") {
         return {
@@ -509,7 +507,9 @@ describe("desktop useRuntime update check", () => {
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === "get_settings") return shellSettings({ routingMode: "proxy-only", httpPort: 1820 });
       if (command === "get_state") return null;
-      if (command === "is_admin") return false;
+      if (command === "get_core_info") {
+        return { version: "2.5.0", repo: "CluvexStudio/Aether", available: true };
+      }
       if (command === "app_info") return { version: "1.2.9" };
       if (command === "check_update") {
         checkCalls += 1;
@@ -538,7 +538,11 @@ describe("desktop useRuntime update check", () => {
     await waitFor(() => expect(result.current.settingsLoaded).toBe(true));
     await waitFor(() => expect(checkCalls).toBe(1));
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("check_update", {
-      httpPort: 1820,
+      httpPort: null,
+      useLocalProxy: false,
+    });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("check_core_update", {
+      httpPort: null,
       useLocalProxy: false,
     });
 

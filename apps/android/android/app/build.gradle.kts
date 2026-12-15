@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "app.aethernext"
-        minSdk = 26
+        minSdk = 29
         targetSdk = 36
-        versionCode = 74
-        versionName = "1.3.22"
+        versionCode = 75
+        versionName = "1.3.23"
     }
 
     // Per-ABI APKs + one fat universal (all engines inside).
@@ -114,7 +114,7 @@ tasks.register("checkWwwAssets") {
 tasks.register("checkReleasePayloads") {
     doLast {
         val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        val requiredLibraries = listOf("libaether.so", "libhev-socks5-tunnel.so")
+        val requiredLibraries = listOf("libaether.so", "liblyrebird.so", "libpsiphon.so", "libhev-socks5-tunnel.so")
         requiredAbis.forEach { abi ->
             requiredLibraries.forEach { library ->
                 check(file("src/main/jniLibs/$abi/$library").length() > 0) {

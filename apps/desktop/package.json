@@ -1,14 +1,14 @@
 {
   "name": "aether",
   "private": true,
-  "version": "1.3.22",
+  "version": "1.3.23",
   "type": "module",
   "scripts": {
     "dev": "node ../../scripts/sync-tokens.mjs && vite",
     "prebuild": "node ../../scripts/sync-tokens.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "stage-engine": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/stage-engine.ps1",
+    "stage-engine": "node ../../scripts/fetch-official-core.mjs --platform windows",
     "test": "vitest run",
     "tauri": "tauri",
     "dist": "npm run stage-engine && npm run tauri build"

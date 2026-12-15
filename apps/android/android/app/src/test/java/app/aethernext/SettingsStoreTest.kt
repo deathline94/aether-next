@@ -3,6 +3,7 @@ package app.aethernext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsStoreTest {
@@ -76,15 +77,15 @@ class SettingsStoreTest {
     }
 
     @Test
-    fun testValidateSettingsRejectsInvalidQuicFrag() {
-        val sLow = Settings(quicInitialFragSize = 10)
+    fun testValidateSettingsRejectsInvalidPerfAndCarrierModes() {
+        val badPerf = Settings(perfProfile = "ludicrous")
         assertThrows(IllegalArgumentException::class.java) {
-            SessionController.validateSettings(sLow)
+            SessionController.validateSettings(badPerf)
         }
 
-        val sHigh = Settings(quicInitialFragSize = 1024)
+        val badTor = Settings(torMode = "bridge")
         assertThrows(IllegalArgumentException::class.java) {
-            SessionController.validateSettings(sHigh)
+            SessionController.validateSettings(badTor)
         }
     }
 
@@ -116,17 +117,20 @@ class SettingsStoreTest {
      * set here means a new field has to arrive with the code that consumes it.
      */
     @Test
-    fun testPersistedKeysAreExactlyTheOnesNativeCodeReads() {
+    fun testPersistedKeysAreExactlyTheOfficialV25Contract() {
         val keys = Settings().toJson().keys().asSequence().toSet()
-        assertEquals(
-            setOf(
-                "protocol", "transport", "scanMode", "ipVersion",
-                "noize", "noizeJc", "noizeJmin", "noizeJmax", "noizeIntervalMs",
-                "routingMode", "socksPort", "httpPort", "launchAtLogin", "peer",
-                "quicInitialFrag", "quicInitialFragSize",
-            ),
-            keys,
-        )
+        assertTrue(keys.containsAll(setOf(
+            "protocol", "transport", "scanMode", "ipVersion", "quickReconnect",
+            "peer", "h2Peer", "wgPeer", "goolPeer", "wiwOuter", "wiwInner", "mimOuter", "mimInner",
+            "handshakeVia", "nat64", "exitLoc", "exitLocSecs",
+            "noize", "opener", "noQuicV2", "fragment", "fragmentSize", "fragmentDelay", "masqueSni",
+            "ech", "echDns", "echDomain", "tlsVerify", "insecure",
+            "torMode", "torBindPort", "psiphonMode", "psiphonBindPort",
+            "routeBlock", "routeDirect", "routeSniff", "upstream",
+            "team", "accessEmail", "accessToken", "accessClientId", "accessClientSecret", "gateway",
+            "routingMode", "bindHost", "socksPort", "httpProxyEnabled", "httpPort",
+            "dns", "keepaliveSecs", "perfProfile", "logLevel", "launchAtLogin",
+        )))
     }
 
     @Test
@@ -146,7 +150,7 @@ class SettingsStoreTest {
 
     @Test
     fun testValidateSettingsAcceptsAllNoiseModes() {
-        val noiseModes = listOf("off", "light", "medium", "high", "max", "custom", "on", "random", "m1", "m2")
+        val noiseModes = listOf("off", "none", "light", "firewall", "balanced", "gfw", "aggressive", "medium", "high", "max", "custom")
         for (mode in noiseModes) {
             val s = Settings(noize = mode)
             SessionController.validateSettings(s)

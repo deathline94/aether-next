@@ -5,12 +5,12 @@ import android.util.Log
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 enum class SupervisorState {
     IDLE,
-    SCANNING,
     CONNECTING,
     CONNECTED,
     STOPPING,
@@ -30,16 +30,10 @@ class DefaultProcessLauncher(private val workingDir: File? = null) : ProcessLaun
     }
 }
 
-/**
- * Spawns the packaged engine binary.
- *
- * On modern Android (W^X), executables under filesDir are not runnable (EACCES/13).
- * Prefer [nativeLibraryDir]/libaether.so which is already executable.
- */
 open class EngineRunner(
     private val context: Context,
     private val onLine: (String) -> Unit,
-    private val onExit: (Int?, Boolean) -> Unit,
+    private val onExit: (Int?) -> Unit,
     private val launcher: ProcessLauncher = DefaultProcessLauncher(context.filesDir),
 ) {
     private val processRef = AtomicReference<Process?>(null)
@@ -47,13 +41,8 @@ open class EngineRunner(
     private val supervisorState = AtomicReference(SupervisorState.IDLE)
     private val generation = java.util.concurrent.atomic.AtomicLong(0)
     private val lifecycleLock = Any()
-    // True when the current process was launched as a scan, so stop() sends the
-    // cooperative "cancel" (persist best-so-far) rather than "shutdown".
-    private val scanMode = AtomicBoolean(false)
 
     fun isRunning(): Boolean = running.get()
-
-    fun isScanMode(): Boolean = scanMode.get()
 
     fun getState(): SupervisorState = supervisorState.get()
 
@@ -72,7 +61,6 @@ open class EngineRunner(
             (m.invoke(p) as? Number)?.toInt()
         } catch (_: Exception) {
             try {
-                // UNIXProcess on Android API 26-33 holds an int `pid` field.
                 val f = p.javaClass.getDeclaredField("pid").apply { isAccessible = true }
                 (f.get(p) as? Number)?.toInt()
             } catch (_: Exception) {
@@ -81,100 +69,210 @@ open class EngineRunner(
         }
     }
 
-    open fun buildProcessCommand(binary: File): List<String> {
-        return listOf(binary.absolutePath)
-    }
+    open fun buildProcessCommand(binary: File): List<String> = listOf(binary.absolutePath)
 
     open fun configureProcessEnvironment(settings: Settings, binary: File): Map<String, String> {
         val configDir = File(context.filesDir, "config").apply { mkdirs() }
+        writeAuxFiles(configDir, settings)
         return engineEnv(
             settings = settings,
-            configPath = File(configDir, "aether.toml").absolutePath,
+            configDir = configDir.absolutePath,
             homeDir = context.filesDir.absolutePath,
             tmpDir = context.cacheDir.absolutePath,
+            nativeLibDir = context.applicationInfo.nativeLibraryDir,
         )
     }
 
-    /**
-     * The engine's environment, as a pure function.
-     *
-     * It used to be reachable only through an overridable method that needed a
-     * `Context`, which is how the test suite ended up asserting a stub of it instead
-     * of the values the child actually receives (T2xx).
-     */
+    private fun writeAuxFiles(configDir: File, settings: Settings) {
+        val block = settings.routeBlock.trim()
+        val direct = settings.routeDirect.trim()
+        if (block.isNotEmpty() || direct.isNotEmpty()) {
+            val sb = StringBuilder()
+            if (block.isNotEmpty()) {
+                sb.append("[block]\n")
+                block.split(',', '\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+                    sb.append(it).append('\n')
+                }
+            }
+            if (direct.isNotEmpty()) {
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append("[direct]\n")
+                direct.split(',', '\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+                    sb.append(it).append('\n')
+                }
+            }
+            File(configDir, "routes.txt").writeText(sb.toString())
+        }
+        val bridges = settings.torCustomBridges.trim()
+        if (bridges.isNotEmpty()) {
+            val lines = bridges.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n") + "\n"
+            File(configDir, "tor-bridges.txt").writeText(lines)
+        }
+    }
+
     internal fun engineEnv(
         settings: Settings,
-        configPath: String,
+        configDir: String,
         homeDir: String,
         tmpDir: String,
+        nativeLibDir: String,
     ): Map<String, String> {
-        val protocolEnv = protocolEnv(settings.protocol, settings.transport)
+        val env = mutableMapOf<String, String>()
+        fun putNonEmpty(k: String, v: String) {
+            val t = v.trim()
+            if (t.isNotEmpty()) env[k] = t
+        }
 
-        val env = mutableMapOf<String, String>(
-            "AETHER_PROTOCOL" to protocolEnv,
-            "AETHER_SCAN" to settings.scanMode,
-            "AETHER_IP" to settings.ipVersion,
-            "AETHER_NOIZE" to noizeEnv(settings.noize),
-            "AETHER_SOCKS" to "127.0.0.1:${settings.socksPort}",
-            "AETHER_HTTP" to "127.0.0.1:${settings.httpPort}",
-            "AETHER_CONFIG" to configPath,
-            // The key is handed over on the child's stdin (see
-            // handoffConfigKey); a process environment lives as long as the
-            // process and is readable by anything that can open it.
-            "AETHER_CONFIG_KEY_STDIN" to "1",
-            "AETHER_MASQUE_HTTP2" to (if (isHttp2(settings.protocol, settings.transport)) "1" else "0"),
-            "AETHER_QUIC_INITIAL_FRAG" to quicFragEnv(settings),
-            "AETHER_TUN" to "0",
-            "AETHER_WG_NO_PROFILE_RETRY" to "1",
-            "AETHER_CONTROL_STDIN" to "1",
-            "RUST_LOG" to "info",
-            "HOME" to homeDir,
-            "TMPDIR" to tmpDir
-        )
-        if (settings.peer.isNotBlank()) {
-            env["AETHER_PEER"] = settings.peer.trim()
+        val bindHost = settings.bindHost.trim().ifEmpty { "127.0.0.1" }
+        env["HOME"] = homeDir
+        env["TMPDIR"] = tmpDir
+        if (nativeLibDir.isNotBlank()) {
+            env["AETHER_NATIVE_LIB_DIR"] = nativeLibDir
         }
-        if (settings.noize.equals("custom", ignoreCase = true)) {
-            env["AETHER_NOIZE_JC"] = settings.noizeJc.toString()
-            env["AETHER_NOIZE_JMIN"] = settings.noizeJmin.toString()
-            env["AETHER_NOIZE_JMAX"] = settings.noizeJmax.toString()
-            env["AETHER_NOIZE_INTERVAL_MS"] = settings.noizeIntervalMs.toString()
+        env["AETHER_CONFIG"] = File(configDir, "aether.toml").absolutePath
+        env["AETHER_SOCKS"] = "$bindHost:${settings.socksPort}"
+        if (settings.httpProxyEnabled) {
+            env["AETHER_HTTP_PROXY"] = "$bindHost:${settings.httpPort}"
         }
+        env["AETHER_STATS"] = "1"
+        env["AETHER_STATS_SECS"] = "2"
+        env["AETHER_LOG_LEVEL"] = settings.logLevel.lowercase().trim().ifEmpty { "info" }
+        if (settings.perfProfile != "auto" && settings.perfProfile.isNotBlank()) {
+            env["AETHER_PERF_PROFILE"] = settings.perfProfile.lowercase().trim()
+        }
+
+        when (val proto = protocolEnv(settings.protocol)) {
+            "tor-only" -> env["AETHER_TOR"] = "only"
+            "psiphon-only" -> env["AETHER_PSIPHON"] = "only"
+            "gool-classic" -> {
+                env["AETHER_PROTOCOL"] = "gool"
+                env["AETHER_GOOL_MODE"] = "classic"
+            }
+            else -> env["AETHER_PROTOCOL"] = proto
+        }
+
+        env["AETHER_MASQUE_HTTP2"] = if (settings.transport.equals("h2", ignoreCase = true)) "1" else "0"
+        env["AETHER_SCAN"] = settings.scanMode.lowercase().trim()
+        env["AETHER_IP"] = settings.ipVersion.lowercase().trim()
+        env["AETHER_QUICK_RECONNECT"] = if (settings.quickReconnect) "1" else "0"
+        env["AETHER_NOIZE"] = noizeEnv(settings.noize)
+
+        putNonEmpty("AETHER_PEER", settings.peer)
+        putNonEmpty("AETHER_MASQUE_H2_PEER", settings.h2Peer)
+        putNonEmpty("AETHER_WG_PEER", settings.wgPeer)
+        putNonEmpty("AETHER_GOOL_INNER", settings.goolPeer)
+        putNonEmpty("AETHER_WIW_OUTER_PEER", settings.wiwOuter)
+        putNonEmpty("AETHER_WIW_INNER_PEER", settings.wiwInner)
+        putNonEmpty("AETHER_MIM_OUTER_PEER", settings.mimOuter)
+        putNonEmpty("AETHER_MIM_INNER_PEER", settings.mimInner)
+
+        putNonEmpty("AETHER_HANDSHAKE_VIA", settings.handshakeVia)
+        putNonEmpty("AETHER_NAT64", settings.nat64)
+        putNonEmpty("AETHER_EXIT_LOC", settings.exitLoc)
+        if (settings.exitLoc.isNotBlank() && settings.exitLocSecs > 0) {
+            env["AETHER_EXIT_LOC_SECS"] = settings.exitLocSecs.toString()
+        }
+
+        env["AETHER_OPENER"] = settings.opener.lowercase().trim().ifEmpty { "auto" }
+        if (settings.noQuicV2) env["AETHER_QUIC_V2"] = "0"
+        env["AETHER_MASQUE_H2_FRAGMENT"] = if (settings.fragment) "1" else "0"
+        if (settings.fragment) {
+            putNonEmpty("AETHER_MASQUE_H2_FRAGMENT_SIZE", settings.fragmentSize)
+            putNonEmpty("AETHER_MASQUE_H2_FRAGMENT_DELAY", settings.fragmentDelay)
+        }
+        putNonEmpty("AETHER_MASQUE_SNI", settings.masqueSni)
+
+        putNonEmpty("AETHER_ECH", settings.ech)
+        putNonEmpty("AETHER_ECH_DNS", settings.echDns)
+        putNonEmpty("AETHER_ECH_DOMAIN", settings.echDomain)
+        if (settings.tlsVerify) env["AETHER_TLS_VERIFY"] = "1"
+        if (settings.insecure) env["AETHER_INSECURE"] = "1"
+        putNonEmpty("AETHER_TLS_CIPHERS", settings.tlsCiphers)
+        putNonEmpty("AETHER_TLS13_CIPHERS", settings.tls13Ciphers)
+        putNonEmpty("AETHER_TLS_GROUPS", settings.tlsGroups)
+        putNonEmpty("AETHER_TLS_KEY_SHARES", settings.tlsKeyShares)
+        putNonEmpty("AETHER_TLS_SIGALGS", settings.tlsSigalgs)
+        putNonEmpty("AETHER_TLS_CERT_COMPRESSION", settings.tlsCertCompression)
+        putNonEmpty("AETHER_TLS_ALPS", settings.tlsAlps)
+        putNonEmpty("AETHER_TLS_TRUST_ANCHORS", settings.tlsTrustAnchors)
+        settings.tlsServerPadding?.let { env["AETHER_TLS_SERVER_PADDING"] = it.toString() }
+        if (settings.disableGrease) env["AETHER_DISABLE_GREASE"] = "1"
+        if (settings.enableGreaseSigalgs) env["AETHER_ENABLE_GREASE_SIGALGS"] = "1"
+        if (settings.enableEchGrease) env["AETHER_ENABLE_ECH_GREASE"] = "1"
+        if (settings.disableOcspStapling) env["AETHER_DISABLE_OCSP_STAPLING"] = "1"
+        if (settings.disableSct) env["AETHER_DISABLE_SCT"] = "1"
+        if (settings.disableSessionTicket) env["AETHER_DISABLE_SESSION_TICKET"] = "1"
+        if (settings.disableExtensionPermutation) env["AETHER_DISABLE_EXTENSION_PERMUTATION"] = "1"
+
+        val protoLower = settings.protocol.lowercase().trim()
+        if (settings.torMode != "off" && protoLower != "tor-only") {
+            env["AETHER_TOR"] = settings.torMode.lowercase().trim()
+            env["AETHER_TOR_BIND"] = "$bindHost:${settings.torBindPort}"
+            settings.torHttpPort?.let { env["AETHER_TOR_HTTP"] = "$bindHost:$it" }
+        }
+        if (settings.torMode != "off" || protoLower == "tor-only") {
+            env["AETHER_TOR_DIR"] = File(configDir, "tor").absolutePath
+            when (settings.torBridges.lowercase().trim()) {
+                "force" -> env["AETHER_TOR_BRIDGES"] = "auto"
+                "off" -> env["AETHER_TOR_BRIDGES"] = "off"
+            }
+            if (settings.torCustomBridges.isNotBlank()) {
+                env["AETHER_TOR_BRIDGE_FILE"] = File(configDir, "tor-bridges.txt").absolutePath
+            }
+            putNonEmpty("AETHER_TOR_RELAYS", settings.torRelays)
+            env["AETHER_TOR_RELAY_PORTS"] = settings.torRelayPorts.lowercase().trim().ifEmpty { "web" }
+        }
+
+        if (settings.psiphonMode != "off" && protoLower != "psiphon-only") {
+            env["AETHER_PSIPHON"] = settings.psiphonMode.lowercase().trim()
+            env["AETHER_PSIPHON_BIND"] = "$bindHost:${settings.psiphonBindPort}"
+            settings.psiphonHttpPort?.let { env["AETHER_PSIPHON_HTTP"] = "$bindHost:$it" }
+        }
+        if (settings.psiphonMode != "off" || protoLower == "psiphon-only") {
+            env["AETHER_PSIPHON_DIR"] = File(configDir, "psiphon").absolutePath
+            putNonEmpty("AETHER_PSIPHON_REGION", settings.psiphonRegion)
+            env["AETHER_PSIPHON_MODE"] = settings.psiphonTransport.lowercase().trim().ifEmpty { "auto" }
+            putNonEmpty("AETHER_PSIPHON_CDN_IPS", settings.psiphonCdnIps)
+            putNonEmpty("AETHER_PSIPHON_CDN_SNI", settings.psiphonCdnSni)
+            putNonEmpty("AETHER_PSIPHON_CDN_SETS", settings.psiphonCdnSets)
+            putNonEmpty("AETHER_PSIPHON_CONFIG", settings.psiphonConfigPath)
+            putNonEmpty("AETHER_PSIPHON_SERVER_ENTRIES", settings.psiphonServerEntriesPath)
+        }
+
+        if (settings.routeBlock.isNotBlank() || settings.routeDirect.isNotBlank()) {
+            env["AETHER_ROUTES_FILE"] = File(configDir, "routes.txt").absolutePath
+        }
+        if (!settings.routeSniff) env["AETHER_ROUTE_SNIFF"] = "0"
+        putNonEmpty("AETHER_UPSTREAM", settings.upstream)
+
+        putNonEmpty("AETHER_TEAM", settings.team)
+        putNonEmpty("AETHER_ACCESS_EMAIL", settings.accessEmail)
+        putNonEmpty("AETHER_ACCESS_TOKEN", settings.accessToken)
+        putNonEmpty("AETHER_ACCESS_CLIENT_ID", settings.accessClientId)
+        putNonEmpty("AETHER_ACCESS_CLIENT_SECRET", settings.accessClientSecret)
+        if (settings.gateway) env["AETHER_GATEWAY"] = "1"
+        putNonEmpty("AETHER_API_ADDRESS", settings.apiAddress)
+        putNonEmpty("AETHER_API_HOST", settings.apiHost)
+        putNonEmpty("AETHER_API_SNI", settings.apiSni)
+
+        putNonEmpty("AETHER_DNS", settings.dns)
+        if (settings.keepaliveSecs > 0) env["AETHER_WG_KEEPALIVE"] = settings.keepaliveSecs.toString()
+        if (settings.noProfileRetry) env["AETHER_WG_NO_PROFILE_RETRY"] = "1"
+        if (settings.noDataCheck) {
+            env["AETHER_MASQUE_NO_DATA_CHECK"] = "1"
+            env["AETHER_WG_NO_DATA_CHECK"] = "1"
+        }
+        if (settings.validateSecs > 0) {
+            env["AETHER_MASQUE_VALIDATE_SECS"] = settings.validateSecs.toString()
+            env["AETHER_WG_VALIDATE_SECS"] = settings.validateSecs.toString()
+        }
+        if (settings.startupSecs > 0) env["AETHER_MASQUE_STARTUP_SECS"] = settings.startupSecs.toString()
+        if (settings.reconnectSecs > 0) {
+            env["AETHER_MASQUE_RECONNECT_SECS"] = settings.reconnectSecs.toString()
+            env["AETHER_WG_RECONNECT_SECS"] = settings.reconnectSecs.toString()
+        }
+
         return env
-    }
-
-    /**
-     * Send the envelope key down the control pipe the engine already listens on.
-     * Returns false when the write failed; the caller must then tear the child
-     * down, because it will otherwise sit waiting for a key until its own
-     * handoff deadline expires.
-     */
-    /**
-     * The envelope key. A seam so tests (and nothing else) can supply it without
-     * touching AndroidKeyStore, which is unavailable under plain JVM unit tests.
-     */
-    open fun configKey(): String = ConfigKeyStore.loadOrCreate(context)
-
-    /**
-     * Send the envelope key down the control pipe the engine already listens on.
-     *
-     * @return `null` on success, otherwise the *cause* — not a verdict. The failure
-     *   this replaces reported a keystore that never came back, a child that closed
-     *   its stdin, and an I/O error as one indistinguishable "could not receive its
-     *   configuration key", so a KeyStore that needs re-provisioning looked exactly
-     *   like a broken download (T2xx).
-     */
-    private fun handoffConfigKey(proc: Process, preloadedKey: String? = null): String? = try {
-        val key = preloadedKey ?: configKey()
-        val stream = proc.outputStream
-        stream.write("key ".toByteArray(Charsets.US_ASCII))
-        stream.write(key.toByteArray(Charsets.US_ASCII))
-        stream.write(byteArrayOf(0x0A))
-        stream.flush()
-        null
-    } catch (e: Exception) {
-        Log.e(TAG, "config key handoff failed: ${e.message}", e)
-        "${e.javaClass.simpleName}: ${e.message ?: e.toString()}"
     }
 
     private fun readBoundedLine(reader: BufferedReader): String? {
@@ -201,40 +299,17 @@ open class EngineRunner(
             return "Aether is already running"
         }
         val binary = resolveEngine()
-            ?: return "Engine binary not found in the APK (libaether.so / assets)."
-        val preloadedKey = try {
-            configKey()
-        } catch (e: Exception) {
-            return "Could not unlock configuration key — ${e.javaClass.simpleName}: ${e.message ?: e.toString()}"
-        }
-        scanMode.set(false)
+            ?: return "Official core binary not found in the APK (libaether.so)."
         running.set(true)
         supervisorState.set(SupervisorState.CONNECTING)
         val currentGeneration = generation.incrementAndGet()
         return try {
-            Log.i(TAG, "starting engine: ${binary.absolutePath} exists=${binary.exists()} canExec=${binary.canExecute()} len=${binary.length()}")
-
             val command = buildProcessCommand(binary)
             val env = configureProcessEnvironment(settings, binary)
-
-            val proc = try {
-                launcher.launch(command, env)
-            } catch (e: Exception) {
-                Log.e(TAG, "Process launch failed for ${binary.absolutePath}: ${e.message}", e)
-                throw e
-            }
-
+            val proc = launcher.launch(command, env)
             processRef.set(proc)
-            val handoffFailure = handoffConfigKey(proc, preloadedKey)
-            if (handoffFailure != null) {
-                proc.destroy()
-                proc.destroyForcibly()
-                closeChildStreams(proc)
-                running.set(false)
-                supervisorState.set(SupervisorState.IDLE)
-                processRef.set(null)
-                return "Engine started but could not receive its configuration key — $handoffFailure"
-            }
+            try { proc.outputStream.close() } catch (_: Exception) {}
+
             startIoThread("aether-engine-io") {
                 try {
                     BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
@@ -257,17 +332,13 @@ open class EngineRunner(
                     if (!proc.isAlive) {
                         closeChildStreams(proc)
                         val won = generation.compareAndSet(currentGeneration, currentGeneration + 1)
-                        // Always clear STOPPING/running once this owned process actually died
-                        // so a forced exit that overtook stopAndWait never wedges the runner.
                         if (processRef.compareAndSet(proc, null)) {
                             running.set(false)
                             supervisorState.set(SupervisorState.IDLE)
                         }
                         if (won) {
-                            onExit(code, false)
+                            onExit(code)
                         }
-                    } else {
-                        Log.w(TAG, "engine stdout closed while process still alive; not marking it stopped")
                     }
                 }
             }
@@ -281,153 +352,53 @@ open class EngineRunner(
         }
     }
 
-    open fun configureScanEnvironment(
-        protocol: String,
-        ipVersion: String,
-        concurrency: Int,
-        timeoutMs: Int,
-        noize: String,
-    ): Map<String, String> {
-        val configDir = File(context.filesDir, "config").apply { mkdirs() }
-        val settings = SettingsStore(context).load()
-        return scanEnv(
-            protocol = protocol,
-            ipVersion = ipVersion,
-            concurrency = concurrency,
-            timeoutMs = timeoutMs,
-            noize = noize,
-            settings = settings,
-            configPath = File(configDir, "aether.toml").absolutePath,
-            homeDir = context.filesDir.absolutePath,
-            tmpDir = context.cacheDir.absolutePath,
-        )
+    fun readCoreVersion(): String? {
+        val binary = resolveEngine()
+        if (binary != null) {
+            try {
+                val proc = launcher.launch(listOf(binary.absolutePath, "--version"), emptyMap())
+                val out = BufferedReader(InputStreamReader(proc.inputStream)).readText()
+                proc.waitFor(5, TimeUnit.SECONDS)
+                proc.destroyForcibly()
+                parseVersionOutput(out)?.let { return it }
+            } catch (e: Exception) {
+                Log.w(TAG, "readCoreVersion via binary failed: ${e.message}")
+            }
+        }
+        return try {
+            context.assets.open("core-version.txt").bufferedReader().use {
+                parseVersionOutput(it.readText())
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
-    /**
-     * The scan child's environment, as a pure function (see [engineEnv]).
-     *
-     * Two mappings used to be wrong here and both were invisible: the protocol line
-     * knew only the long name, so a user who had chosen `wg` — a value this app
-     * validates and stores — got a MASQUE probe set instead, and `AETHER_SCAN` was
-     * hardcoded to `balanced`, so the scan mode the user picked in Settings was thrown
-     * away the moment they pressed Scan.
-     */
-    internal fun scanEnv(
-        protocol: String,
-        ipVersion: String,
-        concurrency: Int,
-        timeoutMs: Int,
-        noize: String,
-        settings: Settings,
-        configPath: String,
-        homeDir: String,
-        tmpDir: String,
-    ): Map<String, String> = mutableMapOf<String, String>(
-        "AETHER_PROTOCOL" to protocolEnv(protocol, settings.transport),
-        "AETHER_SCAN_ONLY" to "1",
-        "AETHER_SCAN_EXHAUSTIVE" to "1",
-        "AETHER_SCAN" to ScanLimits.scanProfile(settings.scanMode),
-        "AETHER_IP" to ipVersion,
-        "AETHER_NOIZE" to noizeEnv(noize),
-        "AETHER_SCAN_CONCURRENCY" to concurrency.toString(),
-        "AETHER_SCAN_TIMEOUT_MS" to timeoutMs.toString(),
-        "AETHER_CONFIG" to configPath,
-        // The key is handed over on the child's stdin (see
-        // handoffConfigKey); a process environment lives as long as the
-        // process and is readable by anything that can open it.
-        "AETHER_CONFIG_KEY_STDIN" to "1",
-        "AETHER_MASQUE_HTTP2" to (if (isHttp2(protocol, settings.transport)) "1" else "0"),
-        "AETHER_QUIC_INITIAL_FRAG" to quicFragEnv(settings),
-        "AETHER_TUN" to "0",
-        "AETHER_WG_NO_PROFILE_RETRY" to "1",
-        "AETHER_CONTROL_STDIN" to "1",
-        "RUST_LOG" to "info",
-        "HOME" to homeDir,
-        "TMPDIR" to tmpDir,
-    )
-
-    /**
-     * Start the engine in scan-only mode (no tunnel, no VPN).
-     * The engine emits AETHER_EVENT lines for scan progress/hits.
-     */
-    fun startScan(
-        protocol: String,
-        ipVersion: String,
-        concurrency: Int,
-        timeoutMs: Int,
-        noize: String,
-    ): String? = synchronized(lifecycleLock) {
-        if (running.get() || supervisorState.get() != SupervisorState.IDLE) {
-            return "Aether is already running"
+    fun runRegister(which: String, settings: Settings): String {
+        val target = which.trim().lowercase()
+        require(target in setOf("masque", "wg", "gool", "gool-classic", "mim", "all")) {
+            "Unsupported registration target '$target'"
         }
         val binary = resolveEngine()
-            ?: return "Engine binary not found in the APK (libaether.so / assets)."
-        val preloadedKey = try {
-            configKey()
-        } catch (e: Exception) {
-            return "Could not unlock configuration key — ${e.javaClass.simpleName}: ${e.message ?: e.toString()}"
-        }
-        scanMode.set(true)
-        running.set(true)
-        supervisorState.set(SupervisorState.SCANNING)
-        val currentGeneration = generation.incrementAndGet()
-        return try {
-            val command = buildProcessCommand(binary)
-            val env = configureScanEnvironment(protocol, ipVersion, concurrency, timeoutMs, noize)
-
-            val proc = launcher.launch(command, env)
-            processRef.set(proc)
-            val handoffFailure = handoffConfigKey(proc, preloadedKey)
-            if (handoffFailure != null) {
-                proc.destroy()
-                proc.destroyForcibly()
-                closeChildStreams(proc)
-                running.set(false)
-                supervisorState.set(SupervisorState.IDLE)
-                processRef.set(null)
-                return "Engine started but could not receive its configuration key — $handoffFailure"
+            ?: throw IllegalStateException("Official core binary not found in the APK (libaether.so).")
+        val env = configureProcessEnvironment(settings, binary)
+        val proc = launcher.launch(listOf(binary.absolutePath, "--register", target), env)
+        val outLines = mutableListOf<String>()
+        BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+            var line: String?
+            while (readBoundedLine(reader).also { line = it } != null) {
+                val l = line!!
+                outLines += l
+                onLine(l)
             }
-            startIoThread("aether-scan-io") {
-                try {
-                    BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-                        var line: String?
-                        while (readBoundedLine(reader).also { line = it } != null) {
-                            onLine(line!!)
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "scan reader ended: ${e.message}")
-                } finally {
-                    val code = try {
-                        proc.waitFor()
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        null
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (!proc.isAlive) {
-                        closeChildStreams(proc)
-                        val won = generation.compareAndSet(currentGeneration, currentGeneration + 1)
-                        if (processRef.compareAndSet(proc, null)) {
-                            running.set(false)
-                            supervisorState.set(SupervisorState.IDLE)
-                        }
-                        if (won) {
-                            onExit(code, true)
-                        }
-                    } else {
-                        Log.w(TAG, "engine stdout closed while process still alive; not marking it stopped")
-                    }
-                }
-            }
-            null
-        } catch (e: Exception) {
-            running.set(false)
-            supervisorState.set(SupervisorState.IDLE)
-            processRef.set(null)
-            "Could not start scan: ${e.message}"
         }
+        val ok = proc.waitFor(120, TimeUnit.SECONDS) && proc.exitValue() == 0
+        if (!ok) {
+            proc.destroyForcibly()
+            val reason = outLines.lastOrNull { it.isNotBlank() } ?: "Registration failed"
+            throw IllegalStateException(reason)
+        }
+        return "Registered $target identity configuration"
     }
 
     fun stopAndWait(timeoutMs: Long = 5000): Boolean = synchronized(lifecycleLock) {
@@ -438,32 +409,19 @@ open class EngineRunner(
             return true
         }
         supervisorState.set(SupervisorState.STOPPING)
-        try {
-            val cmd = if (scanMode.get()) "cancel\n" else "shutdown\n"
-            p.outputStream.write(cmd.toByteArray())
-            p.outputStream.flush()
-        } catch (_: Exception) {
-        }
         val graceful = System.currentTimeMillis() + (timeoutMs * 3 / 5).coerceAtLeast(1000)
-        val deadline = System.currentTimeMillis() + timeoutMs
+        p.destroy()
         while (p.isAlive && System.currentTimeMillis() < graceful) {
             Thread.sleep(50)
         }
         if (p.isAlive) {
-            p.destroy()
-            while (p.isAlive && System.currentTimeMillis() < deadline) {
-                Thread.sleep(50)
-            }
-            if (p.isAlive) {
-                p.destroyForcibly()
-                val hard = System.currentTimeMillis() + 1000
-                while (p.isAlive && System.currentTimeMillis() < hard) {
-                    Thread.sleep(20)
-                }
+            p.destroyForcibly()
+            val hard = System.currentTimeMillis() + 1000
+            while (p.isAlive && System.currentTimeMillis() < hard) {
+                Thread.sleep(20)
             }
         }
         if (p.isAlive) {
-            Log.e(TAG, "Process failed to stop after forced kill escalation; retaining STOPPING state")
             running.set(true)
             supervisorState.set(SupervisorState.STOPPING)
             false
@@ -471,7 +429,6 @@ open class EngineRunner(
             running.set(false)
             supervisorState.set(SupervisorState.IDLE)
             processRef.compareAndSet(p, null)
-            // The child is gone, so the control pipe no longer has a reader.
             closeChildStreams(p)
             true
         }
@@ -482,31 +439,11 @@ open class EngineRunner(
     }
 
     protected open fun resolveEngine(): File? {
-        // The only engine this will run is the one signed inside the APK. There is
-        // deliberately no "custom path" input: on API 29+ the payload can only be
-        // executed from `nativeLibraryDir`, and a path supplied from the WebView —
-        // the settings JSON — is exactly the input that must never reach
-        // `ProcessBuilder`.
-        //
-        // 1) APK native lib dir — the only place Android allows executing our payload
-        // on API 29+. This is a hard dependency on the manifest packing the native
-        // libraries *extracted* (`extractNativeLibs="true"`, matched by
-        // `packaging.jniLibs.useLegacyPackaging = true`): with the modern in-APL
-        // packaging the loader `dlopen`s `libaether.so` straight out of the archive and
-        // no path under `nativeLibraryDir` exists on disk, so every engine start here
-        // would fail with "binary not found". The two settings must move together.
         val libDir = File(context.applicationInfo.nativeLibraryDir)
         listOf("libaether.so", "aether").forEach { name ->
             val f = File(libDir, name)
-            if (f.exists()) {
-                Log.i(TAG, "engine from nativeLibraryDir: ${f.absolutePath}")
-                return f
-            }
+            if (f.exists()) return f
         }
-        Log.w(TAG, "nativeLibraryDir has no engine: $libDir contents=${libDir.list()?.joinToString()}")
-
-        // Refuse extracted executables; only APK-signed native libraries are trusted.
-
         return null
     }
 
@@ -514,49 +451,31 @@ open class EngineRunner(
         private const val TAG = "EngineRunner"
         private const val MAX_LINE_CHARS = 65_536
 
-        /** The engine's protocol token. `wg` and `wireguard` are the same choice. */
-        /**
-         * The transport token handed to the engine, or a refusal.
-         *
-         * The same rule as [noizeEnv] below: translating two names for one feature
-         * is fine, guessing is not. The `else -> "masque"` this replaces answered a
-         * request for WARP-in-WARP with a MASQUE tunnel and nothing written down,
-         * and the engine now refuses a name it does not know rather than choosing
-         * for the user — so a guess here would surface as a failed start.
-         */
-        internal fun protocolEnv(protocol: String, transport: String): String =
+        internal fun parseVersionOutput(raw: String): String? {
+            val token = raw.trim().split(Regex("\\s+")).firstOrNull { part ->
+                part.removePrefix("v").firstOrNull()?.isDigit() == true
+            } ?: return null
+            val clean = token.removePrefix("v")
+            return if (clean.split('.').size >= 2) clean else null
+        }
+
+        internal fun protocolEnv(protocol: String): String =
             when (protocol.lowercase().trim()) {
-                "wireguard", "wg" -> "wg"
+                "wg", "wireguard", "warp" -> "wg"
                 "masque", "masque-h2", "masque-h3", "h2", "h3" -> "masque"
                 "gool", "wiw", "warp-in-warp", "warpinwarp" -> "gool"
+                "gool-classic" -> "gool-classic"
                 "mim", "m2", "masque-in-masque", "masqueinmasque" -> "mim"
-                // Legacy value a shipped config can still hold; the engine resolves
-                // it to MASQUE and says so, so it is passed through, not rewritten.
-                "warp" -> "warp"
+                "tor-only" -> "tor-only"
+                "psiphon-only" -> "psiphon-only"
                 else -> throw IllegalArgumentException(
-                    "protocol '$protocol' has no engine equivalent; the engine understands " +
-                        "masque|masque-h2|masque-h3|wg|wireguard|gool|warp-in-warp|warp|mim. " +
-                        "Re-select it in Settings.",
+                    "protocol '$protocol' has no engine equivalent; expected masque|wg|gool|gool-classic|mim|tor-only|psiphon-only.",
                 )
             }
 
-        internal fun isHttp2(protocol: String, transport: String): Boolean =
-            protocol.lowercase() == "masque-h2" || transport.lowercase() == "h2"
-
-        internal fun quicFragEnv(settings: Settings): String =
-            if (settings.quicInitialFrag) settings.quicInitialFragSize.coerceIn(16, 512).toString() else "0"
-
-        /**
-         * The noise token handed to the engine, or a refusal.
-         *
-         * Translating is fine — the app's `high` and the engine's `heavy` are one
-         * feature with two names. Guessing is not: an unmappable value used to be sent
-         * through verbatim, where the engine's own fallback decided what the user got.
-         */
         internal fun noizeEnv(noize: String): String =
             NoizeProfiles.forEngine(noize) ?: throw IllegalArgumentException(
-                "noise profile '$noize' has no engine equivalent; the engine understands " +
-                    "${NoizeProfiles.engineValues.joinToString("|")}. Re-select it in Settings.",
+                "noise profile '$noize' has no engine equivalent; expected ${NoizeProfiles.engineValues.joinToString("|")}.",
             )
     }
 }

@@ -45,17 +45,13 @@ function spinbutton(): HTMLElement {
 
 const PICKS = [
   { value: "masque", label: "MASQUE" },
-  { value: "wireguard", label: "WireGuard" },
+  { value: "wg", label: "WireGuard" },
   { value: "gool", label: "Gool" },
 ];
 
 describe("Segmented", () => {
   it("is one tab stop, not a column of them", () => {
-    // The Android copy rendered every option as its own stop with no key
-    // handling — desktop had the roving tabindex. With a keyboard attached,
-    // "Carrier Protocol" was three tab stops whose selected member was
-    // indistinguishable, and the arrows did nothing.
-    render(<Segmented label="Carrier protocol" value="wireguard" options={PICKS} onChange={() => {}} />);
+    render(<Segmented label="Carrier protocol" value="wg" options={PICKS} onChange={() => {}} />);
     expect(screen.getAllByRole("radio").map((r) => r.getAttribute("tabindex"))).toEqual([
       "-1",
       "0",
@@ -67,7 +63,7 @@ describe("Segmented", () => {
     const onChange = vi.fn();
     render(<Segmented label="Carrier protocol" value="masque" options={PICKS} onChange={onChange} />);
     fireEvent.keyDown(screen.getAllByRole("radio")[0]!, { key: "ArrowRight" });
-    expect(onChange).toHaveBeenCalledWith("wireguard");
+    expect(onChange).toHaveBeenCalledWith("wg");
     fireEvent.keyDown(screen.getAllByRole("radio")[0]!, { key: "End" });
     expect(onChange).toHaveBeenCalledWith("gool");
   });

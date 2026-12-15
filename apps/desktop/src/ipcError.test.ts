@@ -22,8 +22,8 @@ describe("ipcError", () => {
   });
 
   it("never hands the UI [object Object]", () => {
-    const shellError = { code: "not_found", message: "wintun.dll is missing" };
-    expect(errorMessage(shellError)).toBe("wintun.dll is missing");
+    const shellError = { code: "not_found", message: "aether.exe is missing" };
+    expect(errorMessage(shellError)).toBe("aether.exe is missing");
     expect(errorMessage(null)).toBe("null");
   });
 });

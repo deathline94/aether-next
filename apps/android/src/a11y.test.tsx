@@ -4,10 +4,9 @@ import { cleanup, render } from "@testing-library/react";
 import axe from "axe-core";
 import { stubViewport } from "./testing/viewport";
 import { ActivityTab } from "./components/ActivityTab";
-import { ScannerTab } from "./components/ScannerTab";
 import { SettingsTab } from "./components/SettingsTab";
-import { defaults, initialScanState } from "./types";
-import type { DiscoveredEndpoint, LogEntry, LogFilter, ScanState } from "./types";
+import { defaults } from "./types";
+import type { LogEntry, LogFilter } from "./types";
 
 /**
  * The same axe suite the desktop surface runs (T171), on the copy that this app
@@ -72,7 +71,6 @@ describe("android a11y (axe)", () => {
         filterCounts={counts}
         logFilter="raw"
         autoScroll
-        scanState={{ ...initialScanState, active: true, scanned: 40, total: 100 } as ScanState}
         status="connected"
       />,
     );
@@ -85,39 +83,9 @@ describe("android a11y (axe)", () => {
         filterCounts={{ milestones: 0, hits: 0, errors: 0, raw: 0 }}
         logFilter="milestones"
         autoScroll={false}
-        scanState={initialScanState}
         status="disconnected"
       />,
     );
-  });
-
-  it("the scanner tab is clean with results and with none", async () => {
-    const base = {
-      protocol: "masque-h3" as const,
-      setProtocol: () => {},
-      ipScan: "v4" as const,
-      setIpScan: () => {},
-      concurrency: 250,
-      setConcurrency: () => {},
-      timeoutMs: 6000,
-      setTimeoutMs: () => {},
-      noize: "medium",
-      setNoize: () => {},
-      active: false,
-      scanState: initialScanState,
-      busy: false,
-      startScan: () => {},
-      stopScan: () => {},
-      connectDirect: () => {},
-      connectBusy: false,
-    running: false,
-    };
-    const endpoints: DiscoveredEndpoint[] = [
-      { addr: "162.159.193.1:443", rtt: "18 ms", rttMs: 18, protocol: "masque-h3" },
-      { addr: "188.114.96.1:443", rtt: "42 ms", rttMs: 42, protocol: "wireguard" },
-    ];
-    await expectAccessible("ScannerTab (results)", <ScannerTab {...base} endpoints={endpoints} />);
-    await expectAccessible("ScannerTab (no results)", <ScannerTab {...base} endpoints={[]} />);
   });
 
   it("the settings tab is clean unlocked, locked and mid-error", async () => {

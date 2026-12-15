@@ -86,6 +86,57 @@ class AppUpdater(
             .put("notes", notes)
     }
 
+    /**
+     * Check upstream `CluvexStudio/Aether` releases for a newer core version.
+     * Informational only — core binaries are pinned per release and never auto-updated.
+     */
+    fun checkCoreUpdate(
+        currentCoreVersion: String?,
+        httpPort: Int?,
+        useLocalProxy: Boolean,
+    ): JSONObject {
+        val current = currentCoreVersion?.trim()?.takeIf { it.isNotEmpty() }
+        return try {
+            val client = clientFor(httpPort, useLocalProxy, readTimeoutSecs = 15)
+            val req = Request.Builder()
+                .url(CORE_LATEST_RELEASE_API)
+                .header("User-Agent", "AetherNext-CoreCheck")
+                .header("Accept", "application/vnd.github+json")
+                .get()
+                .build()
+            val bodyText = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw Exception("Core update check failed: HTTP ${resp.code}")
+                }
+                resp.body?.string().orEmpty()
+            }
+            val payload = JSONObject(bodyText)
+            val tag = payload.optString("tag_name", "").trim()
+            if (tag.isEmpty()) {
+                throw Exception("Latest CluvexStudio/Aether release is missing tag_name.")
+            }
+            val latest = tag.removePrefix("v")
+            val releaseUrl = sanitizeCoreReleasePage(payload.optString("html_url", ""))
+            val publishedAt = payload.optString("published_at", "").trim().takeIf { it.isNotEmpty() }
+            val available = current != null && semverGt(latest, current)
+            JSONObject()
+                .put("available", available)
+                .put("currentVersion", current ?: JSONObject.NULL)
+                .put("latestVersion", latest)
+                .put("releaseUrl", releaseUrl)
+                .put("publishedAt", publishedAt ?: JSONObject.NULL)
+                .put("error", JSONObject.NULL)
+        } catch (e: Exception) {
+            JSONObject()
+                .put("available", false)
+                .put("currentVersion", current ?: JSONObject.NULL)
+                .put("latestVersion", JSONObject.NULL)
+                .put("releaseUrl", CORE_RELEASES_PAGE)
+                .put("publishedAt", JSONObject.NULL)
+                .put("error", e.message ?: e.toString())
+        }
+    }
+
     fun downloadAndInstall(
         context: Context,
         currentVersion: String,
@@ -257,6 +308,8 @@ class AppUpdater(
     companion object {
         const val LATEST_RELEASE_API = "https://api.github.com/repos/deathline94/aether-next/releases/latest"
         const val RELEASES_PAGE = "https://github.com/deathline94/aether-next/releases"
+        const val CORE_LATEST_RELEASE_API = "https://api.github.com/repos/CluvexStudio/Aether/releases/latest"
+        const val CORE_RELEASES_PAGE = "https://github.com/CluvexStudio/Aether/releases"
         private const val MAX_DOWNLOAD_BYTES = 150L * 1024L * 1024L
 
         private val ALLOWED_HOSTS = setOf(
@@ -300,21 +353,31 @@ class AppUpdater(
             return trimmed.endsWith(".apk", ignoreCase = true)
         }
 
-        fun sanitizeReleasePage(candidate: String?): String {
-            if (candidate.isNullOrBlank()) return RELEASES_PAGE
+        fun sanitizeReleasePage(candidate: String?): String =
+            sanitizeRepoReleasePage(candidate, "/deathline94/aether-next/releases", RELEASES_PAGE)
+
+        fun sanitizeCoreReleasePage(candidate: String?): String =
+            sanitizeRepoReleasePage(candidate, "/CluvexStudio/Aether/releases", CORE_RELEASES_PAGE)
+
+        private fun sanitizeRepoReleasePage(
+            candidate: String?,
+            allowedPrefix: String,
+            fallback: String,
+        ): String {
+            if (candidate.isNullOrBlank()) return fallback
             return try {
                 val uri = URI(candidate.trim())
                 if (
                     uri.scheme.equals("https", ignoreCase = true) &&
                     uri.host.equals("github.com", ignoreCase = true) &&
-                    (uri.path ?: "").startsWith("/deathline94/aether-next/releases")
+                    (uri.path ?: "").startsWith(allowedPrefix)
                 ) {
                     uri.toString()
                 } else {
-                    RELEASES_PAGE
+                    fallback
                 }
             } catch (_: Exception) {
-                RELEASES_PAGE
+                fallback
             }
         }
 

@@ -1,11 +1,16 @@
-//! Locating the engine binary and preparing the child it launches: resource
-//! resolution, the ambient-environment scrub, and the stdin handoff that carries
-//! the master key and the driver path outside the process environment.
+//! Locating the official `CluvexStudio/Aether` core binary, scrubbing ambient
+//! `AETHER_*` environment variables, reading the core version, writing auxiliary
+//! route/bridge files, and running `--register`.
 use crate::error::CommandError;
-use crate::settings::{RoutingMode, Settings};
+use crate::settings::{
+    build_engine_env, config_dir, load_settings_or_defaults, write_atomic, Settings,
+};
+use crate::state::{emit_log, AppState};
 use crate::trust::validate_trusted_binary;
+use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Command, Stdio};
 use tauri::{path::BaseDirectory, AppHandle, Manager};
 
 pub(crate) fn resolve_resource(app: &AppHandle, name: &str) -> Option<PathBuf> {
@@ -15,16 +20,6 @@ pub(crate) fn resolve_resource(app: &AppHandle, name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_file())
 }
 
-/// Drop every `AETHER_*` variable this process inherited before spawning the
-/// engine.
-///
-/// The child's environment used to be "ours plus the keys we set", which made
-/// the whole `runtime_env` single-reader rule decorative: anything already in
-/// the user's session — `AETHER_TUN`, `AETHER_CONFIG_KEY`, a kill-switch, a peer
-/// override — reached the elevated process without the shell deciding it, and
-/// `AETHER_CONFIG_KEY` in particular made the child skip the stdin handoff it was
-/// promised. Enumerated rather than listed, so a new engine key cannot be
-/// forgotten here.
 pub(crate) fn scrub_ambient_engine_env(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy().into_owned();
@@ -34,90 +29,19 @@ pub(crate) fn scrub_ambient_engine_env(command: &mut Command) {
     }
 }
 
-/// Write the engine's stdin preamble: the envelope key, and in TUN mode the one
-/// path it is allowed to load the driver from.
-///
-/// A child process environment stays readable for the whole lifetime of that
-/// process — crash collectors, profilers, monitoring agents and (on a debuggable
-/// Android build) `adb` all see it — so passing the envelope key as
-/// `AETHER_CONFIG_KEY` meant the key to every identity on disk sat in a
-/// process-wide, long-lived, world-adjacent place. One line down the pipe this
-/// parent already owns carries the same bytes with a far shorter exposure, and
-/// the key is zeroized immediately after.
-///
-/// The driver path left the environment for the same reason and a sharper one:
-/// `AETHER_WINTUN` was the elevated engine being told "load that DLL" by a value
-/// any bystander able to influence the environment could set.
-pub(crate) fn handoff_preamble(
-    child: &mut Child,
-    key: &str,
-    wintun: Option<&Path>,
-) -> Result<(), CommandError> {
-    use std::io::Write as _;
-    let Some(stdin) = child.stdin.as_mut() else {
-        return Err(CommandError::new(
-            "internal",
-            "engine stdin is not piped; refusing to launch an engine that cannot receive its key",
-        ));
-    };
-    let mut buf: Vec<u8> = Vec::with_capacity(key.len() + 64);
-    buf.extend_from_slice(b"key ");
-    buf.extend_from_slice(key.as_bytes());
-    buf.push(b'\n');
-    if let Some(path) = wintun {
-        // Lossy-converted paths would name a file that does not exist, and the
-        // engine would then refuse to start the tunnel with a confusing error.
-        let text = path.to_str().ok_or_else(|| {
-            CommandError::new(
-                "handoff_failed",
-                format!(
-                    "wintun path {} is not valid UTF-8; install Aether under a plain path",
-                    path.display()
-                ),
-            )
-        })?;
-        // Windows forbids control characters in file names, so a path cannot
-        // forge a second preamble line.
-        buf.extend_from_slice(b"dll wintun ");
-        buf.extend_from_slice(text.as_bytes());
-        buf.push(b'\n');
-    }
-    let written = stdin.write_all(&buf).and_then(|()| stdin.flush());
-    zeroize::Zeroize::zeroize(&mut buf);
-    match written {
-        Ok(()) => Ok(()),
-        Err(e) => Err(CommandError::new(
-            "handoff_failed",
-            format!("handoff write: {e}"),
-        )),
-    }
-}
-
 pub(crate) fn engine_path(app: &AppHandle, settings: &Settings) -> Result<PathBuf, CommandError> {
-    // TUN: never honor custom overrides (elevated risk).
-    // Non-TUN: custom paths allowed only after full trust checks.
-    if settings.routing_mode != RoutingMode::Tun && !settings.engine_path.trim().is_empty() {
+    if !settings.engine_path.trim().is_empty() {
         let path = PathBuf::from(settings.engine_path.trim());
         if !path.exists() {
             return Err("Configured aether.exe was not found".into());
         }
-        validate_trusted_binary(&path, "aether.exe")?;
+        validate_trusted_binary(&path, "aether.exe", true)?;
         return Ok(path);
     }
-    // No `AETHER_ENGINE` override: `settings.engine_path` above already lets a
-    // user point at their own build, it is visible in the UI and persisted, and
-    // it goes through the same `validate_trusted_binary` check. A second,
-    // invisible env route to the same decision is how "which binary did the
-    // shell actually launch" stops being answerable from the saved settings.
     if let Some(path) = resolve_resource(app, "aether.exe") {
-        // Verified here, on every branch, rather than by each caller
-        // remembering to: this function is the only way the shell learns which
-        // binary to launch, and a returned path that skipped the checks turned
-        // "we always validate the engine" into a claim about one call site.
-        validate_trusted_binary(&path, "aether.exe")?;
+        validate_trusted_binary(&path, "aether.exe", false)?;
         return Ok(path);
     }
-    // Portable layout (Windows is case-insensitive: avoid "Aether.exe" vs "aether.exe")
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for rel in [
@@ -125,45 +49,233 @@ pub(crate) fn engine_path(app: &AppHandle, settings: &Settings) -> Result<PathBu
                 "resources/aether.exe",
                 "engine\\aether.exe",
                 "engine/aether.exe",
-                "aether-engine.exe",
                 "aether.exe",
             ] {
                 let path = dir.join(rel);
                 if path.exists() {
-                    validate_trusted_binary(&path, "aether.exe")?;
+                    validate_trusted_binary(&path, "aether.exe", false)?;
                     return Ok(path);
                 }
             }
         }
     }
-    if settings.routing_mode == RoutingMode::Tun {
-        return Err("aether.exe not found next to app; reinstall or use portable package".into());
-    }
-    #[cfg(debug_assertions)]
-    {
-        let repo_build = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../aether/target/release/aether.exe");
-        if repo_build.exists() {
-            validate_trusted_binary(&repo_build, "aether.exe")?;
-            return Ok(repo_build);
-        }
-    }
-    Err("aether.exe not found. Build engine or choose it in Settings > Advanced.".into())
+    Err("Official aether.exe not found. Run `npm run stage-engine` or configure Engine Binary Path in Settings.".into())
 }
 
-pub(crate) fn wintun_path(app: &AppHandle) -> Option<PathBuf> {
-    if let Some(path) = resolve_resource(app, "wintun.dll") {
-        return Some(path);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for rel in ["resources\\wintun.dll", "engine\\wintun.dll", "wintun.dll"] {
-                let p = dir.join(rel);
-                if p.exists() {
-                    return Some(p);
+/// Write `routes.txt` and `tor-bridges.txt` inside `dir` when rules/bridges are set.
+pub fn write_aux_config_files(dir: &Path, settings: &Settings) -> Result<(), CommandError> {
+    let block = settings.route_block.trim();
+    let direct = settings.route_direct.trim();
+    if !block.is_empty() || !direct.is_empty() {
+        let mut content = String::new();
+        if !block.is_empty() {
+            content.push_str("[block]\n");
+            for entry in block.split([',', '\n', '\r']) {
+                let t = entry.trim();
+                if !t.is_empty() {
+                    content.push_str(t);
+                    content.push('\n');
                 }
             }
         }
+        if !direct.is_empty() {
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            content.push_str("[direct]\n");
+            for entry in direct.split([',', '\n', '\r']) {
+                let t = entry.trim();
+                if !t.is_empty() {
+                    content.push_str(t);
+                    content.push('\n');
+                }
+            }
+        }
+        write_atomic(&dir.join("routes.txt"), content.as_bytes()).map_err(CommandError::from)?;
     }
-    None
+
+    let bridges = settings.tor_custom_bridges.trim();
+    if !bridges.is_empty() {
+        let mut content = String::new();
+        for line in bridges.lines() {
+            let t = line.trim();
+            if !t.is_empty() {
+                content.push_str(t);
+                content.push('\n');
+            }
+        }
+        write_atomic(&dir.join("tor-bridges.txt"), content.as_bytes())
+            .map_err(CommandError::from)?;
+    }
+
+    Ok(())
+}
+
+/// Parse `aether 2.5.0` -> `2.5.0`.
+pub fn parse_version_output(raw: &str) -> Option<String> {
+    let token = raw
+        .split_whitespace()
+        .find(|part| part.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
+    let clean = token.trim().strip_prefix('v').unwrap_or(token.trim());
+    if clean.split('.').count() >= 2 {
+        Some(clean.to_string())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn read_core_version(app: &AppHandle, settings: &Settings) -> Result<String, CommandError> {
+    let executable = engine_path(app, settings)?;
+    let canonical = executable.canonicalize().unwrap_or(executable);
+    let mut cmd = Command::new(&canonical);
+    scrub_ambient_engine_env(&mut cmd);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| CommandError::new("core_version_failed", format!("Could not run core: {e}")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if let Some(ver) = parse_version_output(&stdout) {
+        return Ok(ver);
+    }
+    let sidecar = canonical.parent().map(|d| d.join("core-version.txt"));
+    if let Some(p) = sidecar.filter(|p| p.is_file()) {
+        if let Ok(txt) = fs::read_to_string(p) {
+            if let Some(ver) = parse_version_output(&txt) {
+                return Ok(ver);
+            }
+        }
+    }
+    Err(CommandError::new(
+        "core_version_unknown",
+        format!("Unexpected output from aether --version: {}", stdout.trim()),
+    ))
+}
+
+pub(crate) fn register_identities_blocking(
+    app: AppHandle,
+    which: String,
+    settings: Settings,
+) -> Result<String, CommandError> {
+    let target = which.trim().to_ascii_lowercase();
+    if !matches!(
+        target.as_str(),
+        "masque" | "wg" | "gool" | "gool-classic" | "mim" | "all"
+    ) {
+        return Err(CommandError::validation(
+            "register",
+            format!("Unsupported registration target '{target}'"),
+        ));
+    }
+
+    let state = app.state::<AppState>();
+    let _operation = state.operation.lock();
+    if state.child.lock().is_some() || state.connecting.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(CommandError::new(
+            "busy",
+            "Disconnect the active session before registering identities.",
+        ));
+    }
+
+    let resolved = if settings.protocol.as_str().is_empty() {
+        load_settings_or_defaults(&app)
+    } else {
+        settings
+    };
+    let executable = engine_path(&app, &resolved)?;
+    let canonical = executable.canonicalize().unwrap_or(executable);
+    let dir = config_dir(&app)?;
+    fs::create_dir_all(&dir).map_err(CommandError::from)?;
+    crate::acl::restrict_directory_acl(&dir)?;
+    write_aux_config_files(&dir, &resolved)?;
+
+    let mut command = Command::new(&canonical);
+    scrub_ambient_engine_env(&mut command);
+    command
+        .current_dir(canonical.parent().unwrap_or(Path::new(".")))
+        .arg("--register")
+        .arg(&target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in build_engine_env(&resolved, &dir) {
+        command.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    #[cfg(windows)]
+    let job = crate::engine_job::Job::create()?;
+
+    emit_log(&app, format!("Registering identities ({target})..."));
+    let mut child = command
+        .spawn()
+        .map_err(|e| CommandError::new("register_failed", format!("Could not start core: {e}")))?;
+    #[cfg(windows)]
+    if let Err(err) = job.assign_child(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let app_out = app.clone();
+    let t_out = std::thread::spawn(move || {
+        if let Some(pipe) = stdout {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                emit_log(&app_out, line);
+            }
+        }
+    });
+    let app_err = app.clone();
+    let t_err = std::thread::spawn(move || {
+        let mut last_err = None;
+        if let Some(pipe) = stderr {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    last_err = Some(line.clone());
+                }
+                emit_log(&app_err, line);
+            }
+        }
+        last_err
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CommandError::new(
+                    "register_timeout",
+                    "Identity registration timed out after 120 s.",
+                ));
+            }
+        }
+    };
+    let _ = t_out.join();
+    let last_err = t_err.join().ok().flatten();
+    if status.success() {
+        Ok(format!("Registered {target} identity configuration in {}", dir.display()))
+    } else {
+        Err(CommandError::new(
+            "register_failed",
+            last_err.unwrap_or_else(|| format!("Registration exited with {status}")),
+        ))
+    }
 }

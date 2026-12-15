@@ -5,13 +5,12 @@ import { nextOptionIndex } from "@aether/ui";
 import {
   LOG_FILTER_HINT,
   LOG_FILTER_LABELS as FILTERS,
-  scanProgressCopy,
   streamLabel,
   TERMINAL_TITLE,
 } from "@aether/ui/statusCopy";
 import { LOG_SEVERITY_LABELS, logSeverityOf } from "@aether/ui/logs";
 import { RENDER_CAP } from "../hooks/useLogs";
-import type { LogEntry, LogFilter, ScanState } from "../types";
+import type { LogEntry, LogFilter } from "../types";
 
 const ESTIMATED_ROW_PX = 26;
 
@@ -26,7 +25,6 @@ interface ActivityTabProps {
   setAutoScroll: (v: boolean) => void;
   exportLogs: () => Promise<boolean>;
   clearLogs: () => void;
-  scanState: ScanState;
   status: string;
 }
 
@@ -55,7 +53,6 @@ function ActivityTabImpl({
   setAutoScroll,
   exportLogs,
   clearLogs,
-  scanState,
   status,
 }: ActivityTabProps) {
   const [copied, setCopied] = useState(false);
@@ -111,37 +108,9 @@ function ActivityTabImpl({
   };
 
   const empty = filterCounts.raw === 0;
-  const scan = scanProgressCopy({ ...scanState, bestRtt: scanState.bestRtt ?? null });
-  const pct = scanState.total > 0 ? Math.min(100, Math.round((scanState.scanned / scanState.total) * 100)) : 0;
 
   return (
     <div className="activity-view">
-      {scanState.active && (
-        <section className="nordic-card" aria-label="Active scan progress">
-          <div className="scan-progress-header">
-            <strong className="scan-headline">{scan.headline}</strong>
-            <span className="tactical-chip emerald">{scanState.phase}</span>
-          </div>
-          <div
-            className="scan-progress-bar-bg"
-            role="progressbar"
-            aria-label="Server scan progress"
-            aria-valuemin={0}
-            aria-valuemax={scanState.total}
-            aria-valuenow={scanState.scanned}
-          >
-            <div className="scan-progress-bar-fill" style={{ width: `${pct}%` }} />
-          </div>
-          <div className="scan-card-footer">
-            <small className="tabular-nums">{scan.progressLabel}</small>
-            <span className="scan-inline-stats">
-              <span className="tactical-chip">{scan.concurrency}</span>
-              <span className="tactical-chip emerald">{scan.working}</span>
-              {scan.fastest && <span className="tactical-chip cyan">{scan.fastest}</span>}
-            </span>
-          </div>
-        </section>
-      )}
 
       <section className="nordic-card terminal-card">
         <header className="terminal-header-chrome">
@@ -296,7 +265,7 @@ function ActivityTabImpl({
         </section>
       </section>
 
-      {empty && !scanState.active && (
+      {empty && (
         <div className="activity-hint">
           <ScrollText size={13} aria-hidden="true" />
           <span>{LOG_FILTER_HINT}</span>

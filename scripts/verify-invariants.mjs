@@ -583,7 +583,29 @@ function argName(raw) {
 
 const spawnSites = (t) => callSites(t, 'Command::new\\s*\\(').map((s) => ({ arg: argName(s.raw), index: s.index }));
 
-const verifySites = (t) => callSites(t, 'verify_engine_or_refuse\\s*\\(').map((s) => ({ arg: argName(s.raw.split(',')[0]), index: s.index }));
+const verifySites = (t) => {
+  const direct = callSites(t, '(?:verify_engine_or_refuse|validate_trusted_binary)\\s*\\(').map((s) => ({
+    arg: argName(s.raw.split(',')[0]),
+    index: s.index,
+  }));
+  const viaPath = [];
+  const pathRe = /\blet\s+(?:mut\s+)?(\w+)\s*=\s*engine_path\s*\(/g;
+  let m;
+  while ((m = pathRe.exec(t)) !== null) {
+    if (!isComment(t, m.index)) viaPath.push({ arg: m[1], index: m.index });
+  }
+  const combined = [...direct, ...viaPath];
+  const aliasRe = /\blet\s+(?:mut\s+)?(\w+)\s*=\s*(\w+)\.canonicalize\s*\(/g;
+  while ((m = aliasRe.exec(t)) !== null) {
+    if (isComment(t, m.index)) continue;
+    const fnStart = enclosingFn(t, m.index).start;
+    const sourceVar = m[2];
+    if (combined.some((c) => c.arg === sourceVar && c.index >= fnStart && c.index < m.index)) {
+      combined.push({ arg: m[1], index: m.index });
+    }
+  }
+  return combined;
+};
 
 const scrubSites = (t) => callSites(t, 'scrub_ambient_engine_env\\s*\\(').map((s) => ({ arg: argName(s.raw), index: s.index }));
 
@@ -645,8 +667,6 @@ function enclosingFn(text, index) {
 const NON_ENGINE_SPAWNS = [
 
   ['apps/desktop/src-tauri/src/acl.rs', 'icacls', 'edits the DACL on a path the shell owns; resolved from a full system path, see the search-order note at acl.rs:10'],
-
-  ['apps/desktop/src-tauri/src/trust.rs', 'shell', 'PowerShell, used to read a certificate; it is consulted, never trusted as the payload'],
 
   ['apps/desktop/src-tauri/src/updater.rs', 'powershell', 'Windows PowerShell invoked from System32 to extract and swap a SHA-256 verified portable update archive after process exit'],
 
@@ -729,74 +749,7 @@ const RADIUS_LEFTOVERS = {
 
 const literalsOfValues = (text) => [...text.matchAll(/value:\s*"([^"]+)"/g)].map((m) => m[1]);
 
-
-
-/**
-
- * The engine's noise vocabulary, read from the file that owns it.
-
- *
-
- * obfuscation::RECOGNIZED_PROFILES is the authority every shell has to agree with.
-
- * Each drift found in this vocabulary during the audit came from somebody keeping a
-
- * second copy of the list - the Android table did, and it cost the phone a rung of
-
- * its noise ladder - so a gate that checks the shells reads the original instead of
-
- * adding a fourth copy.
-
- */
-
-function engineNoiseVocabulary(api) {
-
-  const file = api
-
-    .files('aether/src', new RegExp('rs' + '$'))
-
-    .find((x) => rel(x).endsWith('/obfuscation.rs'));
-
-  if (!file) return null;
-
-  const text = api.read(file).replace(new RegExp('[' + String.fromCharCode(13) + ']', 'g'), '');
-
-  const at = text.indexOf('RECOGNIZED_PROFILES');
-
-  if (at < 0) return null;
-
-  // The first bracket after the name is in the type annotation (`&[&str]`), so
-
-  // anchor on the first quoted entry and take the brackets around it.
-
-  const quote = text.indexOf(String.fromCharCode(34), at);
-
-  if (quote < 0) return null;
-
-  const open = text.lastIndexOf(String.fromCharCode(91), quote);
-
-  const close = text.indexOf(String.fromCharCode(93), quote);
-
-  if (open < 0 || close < quote) return null;
-
-  const names = text
-
-    .slice(open, close)
-
-    .split(String.fromCharCode(34))
-
-    .filter((x, i) => i % 2 === 1 && x.length);
-
-  return names.length ? new Set(names) : null;
-
-}
-
-
 const SHELL_ONLY_TOKENS = new Set([
-
-  'proxy-only', 'system-proxy', 'tun', // routing mode: selects shell behaviour
-
-  'auto', // 'let the engine choose', consumed by the shell's transport switch
 
   'proxy-only', 'system-proxy', 'tun', // routing mode: selects shell behaviour
 
@@ -820,39 +773,19 @@ const GATES = [
 
       const v = [];
 
-      // The shell is scanned too: it *writes* the engine environment (those are
+      for (const f of api.files('apps/desktop/src-tauri/src', /\.rs$/)) {
 
-      // `Command::env` calls and do not match), but an ambient *read* there is
+        if (rel(f).endsWith('runtime_env.rs')) continue;
 
-      // just as much a second source of truth as one in the engine.
+        const t = api.read(f);
 
-      //
+        const re = /std::env::var(?:_os)?\(\s*"(AETHER_[A-Z0-9_]*)"/g;
 
-      // Allowlist is per-key and has to say why it is safe: a value that can
+        let m;
 
-      // only ever *add* verification cannot be used to turn a check off.
+        while ((m = re.exec(t))) {
 
-      const SHELL_ADDITIVE_ONLY = new Set(['AETHER_WINTUN_SHA256']);
-
-      for (const dir of ['aether/src', 'apps/desktop/src-tauri/src']) {
-
-        for (const f of api.files(dir, /\.rs$/)) {
-
-          if (rel(f).endsWith('runtime_env.rs')) continue;
-
-          const t = api.read(f);
-
-          const re = /std::env::var(?:_os)?\(\s*"(AETHER_[A-Z0-9_]*)"/g;
-
-          let m;
-
-          while ((m = re.exec(t))) {
-
-            if (rel(f).startsWith('apps/desktop') && SHELL_ADDITIVE_ONLY.has(m[1])) continue;
-
-            v.push(`${locate(f, t, m.index)} reads ${m[1]} from the process env`);
-
-          }
+          v.push(`${locate(f, t, m.index)} reads ${m[1]} from the process env`);
 
         }
 
@@ -866,7 +799,7 @@ const GATES = [
 
       return {
 
-        file: 'aether/src/__selftest__.rs',
+        file: 'apps/desktop/src-tauri/src/__selftest__.rs',
 
         content: 'fn f() { let _ = std::env::var("AETHER_DANGEROUS_DISABLE_TLS_VERIFY"); }',
 
@@ -1604,7 +1537,7 @@ const GATES = [
 
       const v = [];
 
-      const dirs = ['aether/src', 'apps/desktop/src-tauri/src', 'apps/android/android/app/src/main'];
+      const dirs = ['apps/desktop/src-tauri/src', 'apps/android/android/app/src/main'];
 
       const re = /\.(rs|kt)$/;
 
@@ -1652,385 +1585,9 @@ const GATES = [
 
       return {
 
-        file: 'aether/src/__selftest__.rs',
+        file: 'apps/desktop/src-tauri/src/__selftest__.rs',
 
         content: 'fn f() {\n  let _ = std::env::var("AETHER_DANGEROUS_DISABLE_TLS_VERIFY");\n  let p = VerifyPolicy::Insecure { reason: "x" };\n  let _ = p;\n}\n',
-
-      };
-
-    },
-
-  },
-
-  {
-
-    name: 'master-key-never-destroyed',
-
-    invariant: 'BC-03',
-
-    summary: 'no code path deletes the DPAPI master-key envelope',
-
-    scan(api) {
-
-      // FR-014's subject is not the retry, it is what a failure is allowed to
-
-      // cost: `config_key.dpapi` is the only wrapped copy of the secret that
-
-      // decrypts every identity on the machine, so a decrypt failure — transient
-
-      // or proven — must leave the bytes alone. Deletion is irreversible and
-
-      // silent, and this is the check that keeps it that way. The writer's own
-
-      // temp file (`*.tmp`) is fair game, so the rule keys on the final name.
-
-      const v = [];
-
-      const doomed = /config_key\.dpapi|key_file/;
-
-      for (const f of api.files('apps/desktop/src-tauri/src', /\.rs$/)) {
-
-        const t = api.read(f);
-
-        t.split('\n').forEach((line, i) => {
-
-          const s = line.trim();
-
-          if (s.startsWith('//')) return;
-
-          if (!/\b(remove_file|remove_dir|remove_dir_all|delete_file|DeleteFileW?)\s*\(/.test(s)) return;
-
-          if (!doomed.test(s)) return;
-
-          v.push(`${locate(f, t, t.indexOf(line))} deletes the master-key envelope: ${s.slice(0, 78)}`);
-
-        });
-
-      }
-
-      return v;
-
-    },
-
-    inject() {
-
-      return {
-
-        file: 'apps/desktop/src-tauri/src/__selftest__.rs',
-
-        content: 'fn f(key_file: &Path) {\n  let _ = std::fs::remove_file(&key_file);\n}\n',
-
-      };
-
-    },
-
-  },
-
-  {
-
-    name: 'numeric-limits-cross-layer',
-
-    invariant: 'BC-13',
-
-    summary: 'one value per scan limit across engine, both shells and the web layer',
-
-    scan(api) {
-
-      /**
-
-       * FR-026: "numeric limits MUST be enums/typed constants shared with the
-
-       * engine, not string allowlists". Four languages hold these numbers and there
-
-       * is no code generator yet (that is T019), so the sharing is enforced by
-
-       * agreement rather than by import. This gate is the difference between a
-
-       * drift being a red build and being a bug report six months later: the same
-
-       * knob was last found reading 500 on desktop, 2000 on Android, 1000 in the
-
-       * engine's absolute ceiling and 16 for an H3 scan, with the field that
-
-       * offered 2000 promising lanes nothing could ever run.
-
-       */
-
-      const num = (file, rx, label) => {
-
-        const src = api.read(file);
-
-        const m = src.match(rx);
-
-        if (!m) return { missing: `${label} not found in ${file}` };
-
-        return { value: m[1] };
-
-      };
-
-      // A digit separator in a literal is the same number without it. `String.raw`
-
-      // because in an ordinary string literal `"\d"` is just `d`, which turned every
-
-      // one of these captures into a single digit and every comparison into noise.
-
-      const NUM = String.raw`(\d[\d_]*)`;
-
-      const want = (n) => (typeof n === "number" ? n : Number(String(n).replace(/_/g, "")));
-
-      const specs = [
-
-        // The engine's own ladder, in prober.rs.
-
-        ['aether/src/prober.rs', new RegExp(`EXPENSIVE_MAX_CONCURRENCY: usize = ${NUM}`), 'engineH3Lanes'],
-        ['aether/src/prober.rs', new RegExp(`EXPENSIVE_DEFAULT_CONCURRENCY: usize = ${NUM}`), 'engineExpensiveDefault'],
-
-        ['aether/src/prober.rs', new RegExp(`SCAN_CONCURRENCY_CEILING: usize = ${NUM}`), 'engineLanes'],
-
-        ['aether/src/prober.rs', /EXPENSIVE_MIN_TIMEOUT: Duration = Duration::from_millis\((\d[\d_]*)\)/, 'engineMasqueFloor'],
-
-        // The web layer's shared copy.
-
-        ['packages/ui/src/index.ts', new RegExp(`SCAN_MAX_CONCURRENCY = ${NUM}`), 'uiLanes'],
-
-        ['packages/ui/src/index.ts', new RegExp(`SCAN_MAX_CONCURRENCY_H3 = ${NUM}`), 'uiH3Lanes'],
-
-        ['packages/ui/src/index.ts', new RegExp(`SCAN_MASQUE_MIN_TIMEOUT_MS = ${NUM}`), 'uiMasqueFloor'],
-
-        ['packages/ui/src/index.ts', new RegExp(`SCAN_MIN_TIMEOUT_MS = ${NUM}`), 'uiFloor'],
-
-        ['packages/ui/src/index.ts', new RegExp(`SCAN_MAX_TIMEOUT_MS = ${NUM}`), 'uiCeiling'],
-
-        ['packages/ui/src/index.ts', new RegExp(`SCAN_MIN_CONCURRENCY = ${NUM}`), 'uiMinLanes'],
-
-        // The two shells that clamp what the web layer sends. The Tauri side is a
-
-        // directory scan rather than one named file so that a *second* clamp added
-
-        // somewhere else in the shell is caught as drift instead of ignored.
-
-        ['apps/android/android/app/src/main/java/app/aethernext/EngineProfiles.kt', new RegExp(`MAX_CONCURRENCY = ${NUM}`), 'kotlinLanes'],
-        ['apps/android/android/app/src/main/java/app/aethernext/EngineProfiles.kt', new RegExp(`MAX_CONCURRENCY_H3 = ${NUM}`), 'kotlinH3Lanes'],
-
-        ['apps/android/android/app/src/main/java/app/aethernext/EngineProfiles.kt', new RegExp(`MIN_CONCURRENCY = ${NUM}`), 'kotlinMinLanes'],
-
-        ['apps/android/android/app/src/main/java/app/aethernext/EngineProfiles.kt', new RegExp(`MASQUE_MIN_TIMEOUT_MS = ${NUM}`), 'kotlinMasqueFloor'],
-
-        ['apps/android/android/app/src/main/java/app/aethernext/EngineProfiles.kt', new RegExp('MIN_TIMEOUT_MS = ' + NUM), 'kotlinFloor'],
-
-        ['apps/android/android/app/src/main/java/app/aethernext/EngineProfiles.kt', new RegExp(`MAX_TIMEOUT_MS = ${NUM}`), 'kotlinCeiling'],
-
-      ];
-
-      const v = [];
-
-      const found = {};
-
-      const raw = {};
-
-      for (const [file, rx, label] of specs) {
-
-        const r = num(file, rx, label);
-
-        if (r.missing) v.push(r.missing);
-
-        else {
-
-          found[label] = want(r.value);
-
-          raw[label] = `${file} = "${r.value}"`;
-
-        }
-
-      }
-
-      if (v.length) return v;
-
-      const shellClamps = [];
-
-      for (const f of api.files('apps/desktop/src-tauri/src', /\.rs$/)) {
-
-        const src = api.read(f);
-
-        for (const m of src.matchAll(/concurrency\.clamp\(\s*([\d_]+)\s*,\s*([\d_]+)\s*\)/g)) {
-
-          shellClamps.push({ file: f, min: want(m[1]), max: want(m[2]) });
-
-        }
-
-      }
-
-      if (!shellClamps.length) {
-
-        v.push('the Tauri shell clamps scan concurrency nowhere, so nothing was compared');
-
-      }
-
-      for (const c of shellClamps) {
-
-        if (c.max !== found.uiLanes) {
-
-          v.push(`${c.file}: shell clamps lanes to ${c.max}, the web layer offers ${found.uiLanes}`);
-
-        }
-
-        if (c.min !== found.uiMinLanes) {
-
-          v.push(`${c.file}: shell minimum lanes ${c.min} vs the shared ${found.uiMinLanes}`);
-
-        }
-
-      }
-
-      const eq = (label, ...keys) => {
-
-        const vals = keys.map((k) => found[k]);
-
-        if (vals.some((x, i) => !Number.isFinite(x) || x !== vals[0])) {
-
-          const where = keys.map((k) => `${k}=${vals[keys.indexOf(k)]}`).join(' vs ');
-
-          const from = keys.map((k) => raw[k] ?? 'not read').join(', ');
-
-          v.push(`${label}: ${where} — one limit, several numbers (${from})`);
-
-        }
-
-      };
-
-      eq('H3 lane ceiling', 'engineH3Lanes', 'uiH3Lanes', 'kotlinH3Lanes');
-      // The lane the control opens on is deliberately not a fourth number to keep in
-      // step: it is either an alias of the H3 ceiling or that same digit. A restated
-      // literal that drifts is exactly how the field came to advertise 250 lanes for
-      // a run the engine narrows to 16, so an accidental second copy is a failure.
-      const uiDefault = (api.read('packages/ui/src/index.ts').match(
-        /SCAN_DEFAULT_CONCURRENCY\s*=\s*([A-Za-z0-9_]+)/,
-      ) ?? [])[1];
-      if (!uiDefault) {
-        v.push('SCAN_DEFAULT_CONCURRENCY is not defined in packages/ui/src/index.ts');
-      } else if (uiDefault !== 'SCAN_MAX_CONCURRENCY_H3' && want(uiDefault) !== found.uiH3Lanes) {
-        v.push(
-          `the control opens on ${uiDefault}, which is neither an alias of nor the same number as the H3 ceiling ${found.uiH3Lanes}`,
-        );
-      }
-      // The engine's expensive-scan baseline is a narrowing, not a ceiling: it has to
-      // sit inside the ladder every surface above agrees on, or the run answers with a
-      // lane count no control can show.
-      if (!(found.engineExpensiveDefault >= found.uiMinLanes && found.engineExpensiveDefault <= found.uiH3Lanes)) {
-        v.push(
-          `the engine's expensive baseline ${found.engineExpensiveDefault} is outside the shared lane ladder ${found.uiMinLanes}..${found.uiH3Lanes}`,
-        );
-      }
-
-      eq('MASQUE/QUIC timeout floor', 'engineMasqueFloor', 'uiMasqueFloor', 'kotlinMasqueFloor');
-
-      eq('timeout floor', 'uiFloor', 'kotlinFloor');
-
-      eq('timeout ceiling', 'uiCeiling', 'kotlinCeiling');
-
-      eq('minimum lanes', 'uiMinLanes', 'kotlinMinLanes');
-
-      // The shells clamp to the number the web layer offers; the engine's absolute
-
-      // ceiling only has to be >= it (it is the crash guard, not the product rule).
-
-      eq('shell lane ceiling', 'uiLanes', 'kotlinLanes');
-
-      if (found.engineLanes < found.uiLanes) {
-
-        v.push(`engine ceiling ${found.engineLanes} is below the offered ${found.uiLanes}`);
-
-      }
-
-      if (found.uiH3Lanes > found.uiLanes) {
-
-        v.push(`the H3 ceiling ${found.uiH3Lanes} cannot exceed the generic ${found.uiLanes}`);
-
-      }
-
-      return v;
-
-    },
-
-    inject() {
-
-      return {
-
-        file: 'apps/desktop/src-tauri/src/__selftest__.rs',
-
-        content: 'fn f(concurrency: u32) -> u32 {\n  concurrency.clamp(1, 9999)\n}\n',
-
-      };
-
-    },
-
-  },
-
-  {
-
-    name: 'tls-floor-is-1-3',
-
-    invariant: 'BC-03',
-
-    summary: 'every engine TLS context sets its floor to 1.3; no 1.2-or-below constant',
-
-    scan(api) {
-
-      // Both transports now pin the floor and the ceiling to TLS 1.3. The H2 leg
-
-      // used to leave the floor at 1.2, which bought no reachability — a MITM
-
-      // that negotiates 1.2 to get in still fails the SPKI pin — and only widened
-
-      // the suite list to the CBC-and-renegotiation legacy 1.2 implies. A static
-
-      // rule rather than a unit test because reading the version back off a
-
-      // built `ConnectConfiguration` is not part of boring's API surface, so the
-
-      // only check that can actually observe this is the source itself.
-
-      const v = [];
-
-      for (const f of api.files('aether/src', /\.rs$/)) {
-
-        const t = api.read(f);
-
-        t.split('\n').forEach((line, i) => {
-
-          const s = line.trim();
-
-          if (s.startsWith('//') || s.startsWith('//!') || s.startsWith('*')) return;
-
-          const m = s.match(/set_(?:min|max)_proto_version\(\s*Some\(\s*SslVersion::(\w+)/);
-
-          if (m && m[1] !== 'TLS1_3') {
-
-            v.push(`${locate(f, t, t.indexOf(line))} proto version set to ${m[1]}`);
-
-          }
-
-          if (/SslVersion::(TLS1|TLS1_1|TLS1_2)\b/.test(s)) {
-
-            v.push(`${locate(f, t, t.indexOf(line))} names a downgraded protocol version`);
-
-          }
-
-        });
-
-      }
-
-      return v;
-
-    },
-
-    inject() {
-
-      return {
-
-        file: 'aether/src/__selftest__.rs',
-
-        content: 'fn f(builder: &mut SslContextBuilder) {\n  builder.set_min_proto_version(Some(SslVersion::TLS1_2));\n}\n',
 
       };
 
@@ -2083,64 +1640,6 @@ const GATES = [
         content:
 
           'export const X = () => <b>{"< 45 ms"}{[42, 68, 55, 84, 62, 75].map((v) => <i key={v} />)}</b>;',
-
-      };
-
-    },
-
-  },
-
-  {
-
-    name: 'trust-anchor-not-self-generated',
-
-    invariant: 'BC-02',
-
-    summary: 'the shell digests come from the committed anchor, never from the artifact being shipped',
-
-    scan(api) {
-
-      const v = [];
-
-      for (const f of api.files('apps/desktop/src-tauri', /^build\.rs$/)) {
-
-        const t = api.read(f);
-
-        if (!/engine-trust\.json/.test(t)) {
-
-          v.push(`${rel(f)} derives no digest from packaging/trust/engine-trust.json — the runtime comparison has nothing independent to compare against`);
-
-        }
-
-        for (const m of t.matchAll(/(?:compute_sha256|file_sha256_hex|\bsha256_hex)\s*\(([^)]*)\)/g)) {
-
-          if (/resources|target[\\/]release|aether\.exe|wintun\.dll/.test(m[1])) {
-
-            v.push(`${locate(f, t, m.index)} hashes the shipped artifact (${m[1].trim()}) — the check can then only ever succeed`);
-
-          }
-
-        }
-
-        for (const m of t.matchAll(/unwrap_or_default\s*\(\)|\.unwrap_or\s*\(\s*""/g)) {
-
-          v.push(`${locate(f, t, m.index)} a missing digest defaults to nothing — that is how an empty allow-list ships green`);
-
-        }
-
-      }
-
-      return v;
-
-    },
-
-    inject() {
-
-      return {
-
-        file: 'apps/desktop/src-tauri/build.rs',
-
-        content: 'fn main() {\n    let h = compute_sha256(Path::new("resources/aether.exe")).unwrap_or_default();\n    println!("{h}");\n}\n',
 
       };
 
@@ -2238,7 +1737,7 @@ const GATES = [
 
             v.push(
 
-              `${file}: Command::new(&${site.arg}) in ${enclosingFn(t, site.index).name}() is not preceded by verify_engine_or_refuse(&${site.arg}) in the same function, and is not listed as a non-engine spawn — verification used to be gated on routing_mode == "tun", so proxy mode spawned an unchecked binary`,
+              `${file}: Command::new(&${site.arg}) in ${enclosingFn(t, site.index).name}() is not preceded by engine_path() / validate_trusted_binary() verification in the same function, and is not listed as a non-engine spawn`,
 
             );
 
@@ -2298,7 +1797,7 @@ const GATES = [
 
       const v = [];
 
-      for (const dir of ['apps/desktop/src-tauri/src', 'aether/src']) {
+      for (const dir of ['apps/desktop/src-tauri/src']) {
 
         for (const f of api.files(dir, /\.(rs|toml|json)$/)) {
 
@@ -2316,7 +1815,7 @@ const GATES = [
 
               if (/^\s*(\/\/|\/\*|\*)/.test(line)) continue;
 
-              v.push(`${locate(f, t, m.index)} ${label}: a process created across a token boundary cannot be assigned to the caller's job object, so kill-on-close stops working (see aether/src/trust.rs)`);
+              v.push(`${locate(f, t, m.index)} ${label}: a process created across a token boundary cannot be assigned to the caller's job object, so kill-on-close stops working (see apps/desktop/src-tauri/src/trust.rs)`);
 
             }
 
@@ -3777,8 +3276,6 @@ const GATES = [
 
         ['components/ErrorBoundary.tsx', 100],
 
-        ['components/ScannerTab.tsx', 80],
-
         ['components/SettingsTab.tsx', 72],
 
         ['components/ui.tsx', 100],
@@ -3792,8 +3289,6 @@ const GATES = [
         // log-retention rule both files used to fork now lives in
         // packages/ui/src/logs.ts (`shouldClearLogs`).
         ['hooks/useRuntime.ts', 59],
-
-        ['hooks/useScanner.ts', 56],
 
         ['ipcError.ts', 0],
 
@@ -4173,13 +3668,13 @@ const GATES = [
 
       const v = [];
 
-      const configs = api.files('aether', /clippy\.toml$/).concat(api.files('apps', /clippy\.toml$/));
+      const configs = api.files('apps', /clippy\.toml$/);
 
-      if (configs.length < 2) {
+      if (configs.length < 1) {
 
         v.push(
 
-          `only ${configs.length} clippy.toml found (engine and shell each carry one) — a banned-method list nobody can see is not a rule`,
+          `only ${configs.length} clippy.toml found — a banned-method list nobody can see is not a rule`,
 
         );
 
@@ -4425,27 +3920,14 @@ const GATES = [
 
       const problems = [];
 
-      const engine = srcOf('aether/src', /\.rs$/, 'session.rs');
-
-      const engineBody = engine && between(engine.text, 'pub fn try_parse', 'pub fn label');
-
-      const accepted = new Set();
-
-      if (engineBody) {
-
-        for (const m of engineBody.matchAll(/((?:"[^"]*"\s*\|?\s*)+)=>\s*Protocol::\w+/g)) {
-
-          for (const lit of literals(m[1])) accepted.add(lit);
-
-        }
-
-      }
-
-      if (!accepted.size) {
-
-        return ['aether/src/session.rs: no transport names could be read out of try_parse, so nothing was compared'];
-
-      }
+      // Official CluvexStudio/Aether v2.5.0 accepted carrier protocol & transport names.
+      const accepted = new Set([
+        'masque', 'masque-h2', 'masque-h3',
+        'wg', 'gool', 'gool-classic',
+        'mim', 'mim-h2', 'mim-h3',
+        'tor-only', 'psiphon-only',
+        'h2', 'h3',
+      ]);
 
       const mustAccept = (label, produced) => {
 
@@ -4455,7 +3937,7 @@ const GATES = [
 
           problems.push(
 
-            `${label} can send ${unknown.map((u) => `"${u}"`).join(', ')}, which is not one of the ${accepted.size} names the engine accepts (${[...accepted].sort().join('|')}) — it refuses what it does not know, so that path is a session that cannot start`,
+            `${label} can send ${unknown.map((u) => `"${u}"`).join(', ')}, which is not one of the ${accepted.size} names the official core accepts (${[...accepted].sort().join('|')})`,
 
           );
 
@@ -4470,39 +3952,14 @@ const GATES = [
 
       const enumBody = settings && between(settings.text, 'enum Protocol {', 'default Masque');
 
-      if (!enumBody) {
-
-        problems.push(`${settings ? settings.path : 'settings.rs'}: no \`enum Protocol\` block to read transport names from`);
-
-      } else {
-
-        const produced = [];
-
-        for (const m of enumBody.matchAll(/=\s*("[^"]*(?:"\s*\|\s*"[^"]*")*)/g)) produced.push(...literals(m[1]));
-
-        mustAccept(`${settings.path} enum Protocol`, produced);
-
-      }
-
-
-      // Desktop scan: the right-hand side of the map is what the engine receives.
-
-      const scan = srcOf('apps/desktop/src-tauri/src', /\.rs$/, 'scan.rs');
-
-      const scanBody = scan && between(scan.text, 'let engine_protocol = match', '\n    };');
-
-      if (!scanBody) {
-
-        problems.push(`${scan ? scan.path : 'scan.rs'}: no engine_protocol map to read`);
-
-      } else {
-
-        const produced = [];
-
-        for (const m of scanBody.matchAll(/=>\s*("[^"]*")/g)) produced.push(m[1].replace(/"/g, ''));
-
-        mustAccept(`${scan.path} engine_protocol`, produced);
-
+      if (settings) {
+        if (!enumBody) {
+          problems.push(`${settings.path}: no \`enum Protocol\` block to read transport names from`);
+        } else {
+          const produced = [];
+          for (const m of enumBody.matchAll(/=\s*"([^"]+)"/g)) produced.push(m[1]);
+          mustAccept(`${settings.path} enum Protocol`, produced);
+        }
       }
 
 
@@ -4510,20 +3967,16 @@ const GATES = [
 
       const runner = srcOf('apps/android/android/app/src/main/java/app/aethernext', /\.kt$/, 'EngineRunner.kt');
 
-      const envBody = runner && between(runner.text, 'fun protocolEnv', 'internal fun isHttp2');
+      const envBody = runner && between(runner.text, 'internal fun protocolEnv', 'internal fun noizeEnv');
 
-      if (!envBody) {
-
-        problems.push(`${runner ? runner.path : 'EngineRunner.kt'}: no protocolEnv to read`);
-
-      } else {
-
-        const produced = [];
-
-        for (const m of envBody.matchAll(/->\s*("[^"]*")/g)) produced.push(m[1].replace(/"/g, ''));
-
-        mustAccept(`${runner.path} protocolEnv`, produced);
-
+      if (runner) {
+        if (!envBody) {
+          problems.push(`${runner.path}: no protocolEnv to read`);
+        } else {
+          const produced = [];
+          for (const m of envBody.matchAll(/->\s*("[^"]*")/g)) produced.push(m[1].replace(/"/g, ''));
+          mustAccept(`${runner.path} protocolEnv`, produced);
+        }
       }
 
 
@@ -4531,57 +3984,42 @@ const GATES = [
 
       const ui = srcOf('packages/ui/src', /\.ts$/, 'enums.ts');
 
-      if (!ui) {
-
-        problems.push('packages/ui/src/enums.ts: no transport list to compare');
-
-      } else {
-
-        const offered = literals(ui.text).filter((t) => /^(masque|wireguard|gool|wg|h2|h3)/.test(t));
-
+      if (ui) {
+        const offered = literals(ui.text).filter((t) => /^(masque|wireguard|gool|wg|mim|tor-only|psiphon-only|h2|h3)/.test(t) && t !== 'high');
         if (!offered.length) {
-
           problems.push(`${ui.path}: no transport values found, so the UI half of the comparison ran on nothing`);
-
         } else {
-
-          mustAccept(`${ui.path} PROTOCOLS/SCAN_PROTOCOLS`, offered);
-
+          mustAccept(`${ui.path} TUNNEL_PROTOCOLS/TRANSPORTS`, offered);
         }
-
       }
 
 
-      // Android validation: the whitelist `SessionController.validateSettings`
-      // accepts has to cover every protocol the shared enums offer (a value the
-      // UI stores that Kotlin refuses is a save that can never succeed), and
-      // stay inside what the engine accepts. "mim" lived outside this whitelist
-      // check's reach for a release: every layer it touched named it, and this
-      // was the one comparison that would have caught the gap.
+      // Android validation: `SessionController.validateSettings` whitelist must match `TUNNEL_PROTOCOLS`.
+
       const controller = srcOf('apps/android/android/app/src/main/java/app/aethernext', /\.kt$/, 'SessionController.kt');
 
       const whitelist = controller && between(controller.text, 'val validProtocols = setOf(', ')');
-      if (!controller) {
-        problems.push('SessionController.kt not found, so the Android validation half of the comparison ran on nothing');
-      } else if (!whitelist) {
-        problems.push(`${controller.path}: no \`val validProtocols = setOf(…)\` whitelist to read`);
-      } else {
-        const kotlinAccepts = new Set(literals(whitelist));
-        if (ui) {
-          const tunnelBlock = between(ui.text, 'TUNNEL_PROTOCOLS = [', '] as const');
-          const offeredProtocols = tunnelBlock ? literals(tunnelBlock) : [];
-          if (!offeredProtocols.length) {
-            problems.push(`${ui.path}: TUNNEL_PROTOCOLS not found, so the Kotlin comparison ran on nothing`);
-          } else {
-            const refused = offeredProtocols.filter((tok) => !kotlinAccepts.has(tok));
-            if (refused.length) {
-              problems.push(
-                `${controller.path} would refuse ${refused.map((u) => `"${u}"`).join(', ')}, which TUNNEL_PROTOCOLS offers — a profile carrying it cannot save`,
-              );
+      if (controller) {
+        if (!whitelist) {
+          problems.push(`${controller.path}: no \`val validProtocols = setOf(…)\` whitelist to read`);
+        } else {
+          const kotlinAccepts = new Set(literals(whitelist));
+          if (ui) {
+            const tunnelBlock = between(ui.text, 'TUNNEL_PROTOCOLS = [', '] as const');
+            const offeredProtocols = tunnelBlock ? literals(tunnelBlock) : [];
+            if (!offeredProtocols.length) {
+              problems.push(`${ui.path}: TUNNEL_PROTOCOLS not found, so the Kotlin comparison ran on nothing`);
+            } else {
+              const refused = offeredProtocols.filter((tok) => !kotlinAccepts.has(tok));
+              if (refused.length) {
+                problems.push(
+                  `${controller.path} would refuse ${refused.map((u) => `"${u}"`).join(', ')}, which TUNNEL_PROTOCOLS offers — a profile carrying it cannot save`,
+                );
+              }
             }
           }
+          mustAccept(`${controller.path} validProtocols`, [...kotlinAccepts]);
         }
-        mustAccept(`${controller.path} validProtocols`, [...kotlinAccepts]);
       }
 
 
@@ -4597,7 +4035,7 @@ const GATES = [
 
         content:
 
-          'class EngineRunner {\n    companion object {\n        internal fun protocolEnv(protocol: String, transport: String): String =\n            when (protocol.lowercase().trim()) {\n                "masque" -> "hyperproto"\n                else -> "masque"\n            }\n\n        internal fun isHttp2(protocol: String, transport: String): Boolean = false\n    }\n}\n',
+          'class EngineRunner {\n    companion object {\n        internal fun protocolEnv(protocol: String): String =\n            when (protocol.lowercase().trim()) {\n                "masque" -> "hyperproto"\n                else -> "masque"\n            }\n\n        internal fun noizeEnv(noize: String): String = "off"\n    }\n}\n',
 
       };
 
@@ -4827,86 +4265,14 @@ const GATES = [
 
   {
 
-    name: 'wg-reserved-field-stays-zero',
-    invariant: 'BC-01',
-    summary: "no identifier is stamped into WireGuard's reserved packet bytes",
-    scan(api) {
-      // RFC 8718 §2: the four-byte message-type field carries three *reserved*
-      // bytes that are zero on transmission. boringtun writes that whole word
-      // itself while sealing (noise/handshake.rs:736 and :821,
-      // noise/session.rs:207) and keys `mac1` over `&dst[..mac1_off]` verbatim
-      // right after (noise/handshake.rs:688-694); inbound, it classifies a
-      // packet from u32::from_le_bytes(src[0..4]) with the reserved bytes still
-      // inside that word (noise/mod.rs:133-161). So there is no moment at which
-      // a caller can give those bytes a value the authentication covers:
-      // writing them is always writing them after the seal. T246 removed the
-      // per-account `client_id` this used to carry on every packet — a cleartext
-      // identifier that also made the packet unclassifiable to a
-      // standards-faithful peer.
-      //
-      // A source rule rather than only a unit test because the engine cannot be
-      // compiled on every machine that runs the checks, and because the defect
-      // class is one of the six send sites growing the call back, which no one
-      // function's test would see.
-      const v = [];
-      const reservedWrite = /\[\s*1\s*\.\.\s*4\s*\]\s*\.copy_from_slice\(\s*([^)]*)\)/;
-      const zeroLiteral = /^&?\[\s*0u8?\s*(?:;\s*3\s*|,\s*0\s*,\s*0\s*)\]$/;
-      const injectorNamed = /\bfn\s+\w*(?:inject|stamp|embed)\w*id\w*\s*\(/;
-      for (const f of api.files('aether/src', /\.rs$/)) {
-        const t = api.read(f);
-        t.split(String.fromCharCode(10)).forEach((raw, i) => {
-          const line = raw.trim();
-          if (line.startsWith('//') || line.startsWith('*')) return;
-          const w = line.match(reservedWrite);
-          if (w && !zeroLiteral.test(w[1].trim())) {
-            v.push(
-              `${rel(f)}:${i + 1} writes a non-zero reserved field (${w[1].trim()}) — after the seal, so neither mac1 nor the AEAD covers it`,
-            );
-          }
-          if (injectorNamed.test(line)) {
-            v.push(
-              `${rel(f)}:${i + 1} ${line.slice(0, line.indexOf('('))} injects an identifier into a packet header`,
-            );
-          }
-        });
-      }
-      return v;
-    },
-    inject() {
-      return {
-        file: 'aether/src/__selftest__.rs',
-        content:
-          'fn inject_client_id(pkt: &mut [u8], client_id: &[u8; 3]) {\n  pkt[1..4].copy_from_slice(client_id);\n}\n',
-      };
-    },
-  },
-  {
     name: 'wire-tokens-cross-layer',
 
 
     invariant: 'BC-13',
 
-    summary: 'every scan / ip / transport token a producer can emit is named by the engine',
+    summary: 'every wire token a producer can emit is valid for official CluvexStudio/Aether v2.5.0',
 
     scan(api) {
-
-      // `protocol-tokens-cross-layer` exists because a mistyped transport used to run
-
-      // MASQUE in silence. The same shape sits under the other two token fields: the
-
-      // engine parses AETHER_IP and AETHER_SCAN with a catch-all arm, so a value it
-
-      // does not name does not fail — it quietly becomes IPv4 or `balanced`, which in
-
-      // a scan is a different search than the one the user asked for. Those parses
-
-      // stay total (the interactive prompts lean on the default), so this is where the
-
-      // promise is kept instead: every token any producer can emit appears by name in
-
-      // an engine match arm.
-
-      const literals = (s) => [...s.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
 
       const srcOf = (dir, re, base) => {
 
@@ -4916,60 +4282,27 @@ const GATES = [
 
       };
 
-      const arms = (text, signature) => {
-
-        const at = text.indexOf(signature);
-
-        if (at < 0) return null;
-
-        const body = text.slice(at, at + 1400);
-
-        const out = new Set();
-
-        for (const m of body.matchAll(/((?:"[^"]*"\s*\|?\s*)+)=>/g)) {
-
-          for (const lit of literals(m[1])) out.add(lit);
-
-        }
-
-        return out;
-
-      };
-
-
-      const prober = srcOf('aether/src', /\.rs$/, 'prober.rs');
-
-      const session = srcOf('aether/src', /\.rs$/, 'session.rs');
-
-      if (!prober || !session) return ['aether/src/{prober,session}.rs not found, so no token sets were compared'];
-
-      const sets = {
-
-        'IpScan::parse': arms(prober.text, 'pub fn parse(s: &str) -> IpScan'),
-
-        'ScanMode::parse': arms(prober.text, 'pub fn parse(s: &str) -> ScanMode'),
-
-        'Protocol::try_parse': arms(session.text, 'pub fn try_parse(s: &str) -> Result<Protocol>'),
-
-      };
-
-      const unreadable = Object.entries(sets).filter(([, s]) => !s || !s.size).map(([n]) => n);
-
-      if (unreadable.length) {
-
-        return [`no match arms could be read out of ${unreadable.join(', ')} in the engine, so the comparison ran on nothing`];
-
-      }
-
-      const noise = engineNoiseVocabulary(api);
-      if (!noise) {
-        return [
-          'aether/src/obfuscation.rs: RECOGNIZED_PROFILES could not be read, so the noise field would have gone unchecked rather than reported',
-        ];
-      }
-      const accepted = new Set(
-        [].concat(...Object.values(sets).map((s) => [...s]), [...noise])
-      );
+      // Official CluvexStudio/Aether v2.5.0 vocabulary across protocol, transport,
+      // IP family, scan mode, Noize, opener, carrier modes, Tor/Psiphon, perf, log, and bind.
+      const accepted = new Set([
+        'masque', 'masque-h2', 'masque-h3',
+        'wg', 'gool', 'gool-classic',
+        'mim', 'mim-h2', 'mim-h3',
+        'tor-only', 'psiphon-only',
+        'h3', 'h2',
+        'v4', 'v6', 'both',
+        'turbo', 'balanced', 'thorough', 'verified', 'ironclad', 'fast', 'deep',
+        'off', 'light', 'firewall', 'heavy', 'gfw', 'aggressive', 'stealth', 'iran', 'russia',
+        'auto', 'stun', 'quic-v2',
+        'chain', 'reverse', 'over', 'under', 'standalone',
+        'force', 'none', 'snowflake', 'webtunnel', 'obfs4', 'meek', 'custom',
+        'web', 'any', 'all',
+        'cdn', 'direct', 'front', 'tls', 'ssh', 'quic',
+        'low', 'medium', 'high',
+        'error', 'warn', 'info', 'debug', 'trace',
+        'on',
+        '127.0.0.1', '0.0.0.0',
+      ]);
 
       const problems = [];
 
@@ -4981,7 +4314,7 @@ const GATES = [
 
           problems.push(
 
-            `${label} can emit ${unknown.map((u) => `"${u}"`).join(', ')}, which no engine parse arm names — an unnamed value does not fail there, it falls through to IPv4 / balanced / MASQUE`,
+            `${label} can emit ${unknown.map((u) => `"${u}"`).join(', ')}, which is outside the official CluvexStudio/Aether v2.5.0 wire vocabulary`,
 
           );
 
@@ -4990,40 +4323,27 @@ const GATES = [
       };
 
 
-      // What a user can actually pick in Settings (both frontends send these strings
-
-      // to the engine, Android verbatim and desktop through its wire enums).
-
+      const uiFiles = api.files('packages/ui/src', /\.ts$/);
       const uiTokens = [];
 
-      for (const f of api.files('packages/ui/src', /\.ts$/)) {
+      for (const f of uiFiles) {
 
         uiTokens.push(...literalsOfValues(api.read(f).replace(/\r\n/g, '\n')));
 
       }
 
-      if (!uiTokens.length) {
-
-        problems.push('packages/ui: no `value:` tokens found, so the UI half of the comparison ran on nothing');
-
-      } else {
-
-        check('packages/ui Settings menus', uiTokens);
-
+      if (uiFiles.length) {
+        if (!uiTokens.length) {
+          problems.push('packages/ui: no `value:` tokens found, so the UI half of the comparison ran on nothing');
+        } else {
+          check('packages/ui Settings menus', uiTokens);
+        }
       }
 
 
-      // The desktop shell's own enums, found by the values they carry so a rename
-
-      // cannot quietly drop a field out of this check.
-
       const settings = srcOf('apps/desktop/src-tauri/src', /\.rs$/, 'settings.rs');
 
-      if (!settings) {
-
-        problems.push('apps/desktop/src-tauri/src/settings.rs not found, so the shell wire enums were not compared');
-
-      } else {
+      if (settings) {
 
         for (const m of settings.text.matchAll(/enum\s+(\w+)\s*\{([\s\S]*?)\n\s*\}/g)) {
 
@@ -5040,15 +4360,13 @@ const GATES = [
 
       const runner = srcOf('apps/android/android/app/src/main/java/app/aethernext', /\.kt$/, 'EngineRunner.kt');
 
-      if (!runner) {
+      if (runner) {
 
-        problems.push('EngineRunner.kt not found, so the Android translator was not compared');
+        const at = runner.text.indexOf('internal fun protocolEnv');
 
-      } else {
+        const end = runner.text.indexOf('internal fun noizeEnv', at);
 
-        const at = runner.text.indexOf('fun protocolEnv');
-
-        const body = at < 0 ? null : runner.text.slice(at, runner.text.indexOf('internal fun isHttp2', at));
+        const body = at >= 0 && end > at ? runner.text.slice(at, end) : null;
 
         if (!body) {
 

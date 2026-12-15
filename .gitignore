@@ -19,8 +19,9 @@ apps/android/android/local.properties
 apps/android/android/app/src/main/assets/www/
 # Engine binaries staged into APK (rebuilt by CI / scripts)
 apps/android/android/app/src/main/jniLibs/**/libaether.so
-apps/android/android/app/src/main/assets/engine/aether
-apps/android/android/app/src/main/assets/engine/README_ENGINE.txt
+apps/android/android/app/src/main/jniLibs/**/liblyrebird.so
+apps/android/android/app/src/main/jniLibs/**/libpsiphon.so
+apps/android/android/app/src/main/assets/core-version.txt
 # hev-socks5-tunnel source clone (prebuilt .so committed under jniLibs)
 third_party/
 *.apk
@@ -34,7 +35,9 @@ captures/
 
 # ── Tauri / desktop packaging ─────────────────────────────────
 apps/desktop/src-tauri/resources/aether.exe
-apps/desktop/src-tauri/resources/wintun.dll
+apps/desktop/src-tauri/resources/pt/
+apps/desktop/src-tauri/resources/LICENSES/
+apps/desktop/src-tauri/resources/core-version.txt
 apps/desktop/src-tauri/gen/schemas/
 # keep resources/.gitkeep
 
@@ -98,17 +101,6 @@ local.properties
 *.pfx
 *.p12
 *.crt
-# !  Upstream vendored example certificates/keys (test fixtures, not secrets):
-!quiche/apps/src/bin/cert.key
-!quiche/apps/src/bin/cert.crt
-!quiche/fuzz/cert.key
-!quiche/fuzz/cert.crt
-!quiche/quiche/examples/cert.key
-!quiche/quiche/examples/cert.crt
-!quiche/quiche/examples/cert-big.crt
-!quiche/quiche/examples/rootca.crt
-!quiche/tokio-quiche/examples/cert.key
-!quiche/tokio-quiche/examples/cert.crt
 
 # ── Archives (do not commit build products) ───────────────────
 *.zip

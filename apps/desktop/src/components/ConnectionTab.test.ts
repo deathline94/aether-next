@@ -62,8 +62,9 @@ describe("every state and mode has an answer", () => {
     expect(seen.size).toBe(RUNTIME_STATUSES.length);
   });
 
-  it("answers each routing mode on this platform, badge and body both", () => {
-    for (const mode of ROUTING_MODES) {
+  it("answers each desktop routing mode, badge and body both", () => {
+    for (const mode of ["system-proxy", "proxy-only"] as const) {
+      expect(ROUTING_MODES).toContain(mode);
       const copy = connectedCopy(mode, PLATFORM);
       expect(copy.badge.length).toBeGreaterThan(0);
       expect(copy.body.length).toBeGreaterThan(0);
@@ -97,8 +98,9 @@ describe("every state and mode has an answer", () => {
 describe("the tiles that restate a setting", () => {
   it("refuses to name a cipher this app has not observed", () => {
     expect(cipherSettingCopy(at({ protocol: "masque" }).protocol)).toBe("Chosen with the server");
-    expect(cipherSettingCopy(at({ protocol: "wireguard" }).protocol)).toContain("ChaCha20");
-    expect(cipherSettingCopy(at({ protocol: "gool" }).protocol)).toContain("ChaCha20");
+    expect(cipherSettingCopy(at({ protocol: "wg" }).protocol)).toContain("ChaCha20");
+    expect(cipherSettingCopy(at({ protocol: "gool" }).protocol)).toBe("Chosen with the server");
+    expect(cipherSettingCopy(at({ protocol: "gool-classic" }).protocol)).toContain("ChaCha20");
   });
 
   it("says which server the session carries traffic to, or nothing", () => {
@@ -119,6 +121,7 @@ describe("the tiles that restate a setting", () => {
 
   it("names the transport each protocol runs on", () => {
     expect(transportName(at({ protocol: "masque", transport: "h3" }))).toBe("HTTP/3");
-    expect(transportName(at({ protocol: "gool" }))).toBe("WireGuard in WireGuard");
+    expect(transportName(at({ protocol: "gool" }))).toBe("WireGuard over MASQUE (NAT64)");
+    expect(transportName(at({ protocol: "gool-classic" }))).toBe("WireGuard in WireGuard");
   });
 });

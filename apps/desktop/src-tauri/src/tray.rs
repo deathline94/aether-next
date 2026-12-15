@@ -1,35 +1,20 @@
-//! Tray and run composition: the startup work that has to happen before a window
-//! can be trusted to exist, the menu that drives the engine without a webview, and
-//! the one exit path every driver shares.
+//! Tray and run composition: startup recovery, tray menu, and exit teardown.
 
 use crate::settings::{
     config_dir, describe_settings, load_settings_file, settings_age, start_minimized_requested,
     Settings,
 };
 use crate::state::{emit_log, AppState};
-use crate::supervision::{
-    connect_blocking, disconnect_blocking, spawn_route_repair, PersistSettings,
-};
+use crate::supervision::{connect_blocking, disconnect_blocking, PersistSettings};
 use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 
 #[cfg(windows)]
-use crate::dpapi;
-#[cfg(windows)]
 use crate::proxy::windows_proxy;
 
-/// Everything that must be true before the window is shown.
-///
-/// Returning `Err` here is a fatal startup failure: `run()` reports it through
-/// [`crate::startup`], because a `windows_subsystem = "windows"` build has no
-/// console for a panic to reach.
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // `--repair-proxy` is the one path that can run beside a live tray instance
-    // (`run` deliberately skips the single-instance plugin for it), so before it
-    // touches the config directory, the journal or the engine it has to establish
-    // that no live session owns the proxy it would restore.
     #[cfg(windows)]
     if crate::settings::repair_proxy_requested() {
         if let Some(pid) = windows_proxy::live_holder_pid() {
@@ -45,18 +30,11 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     std::fs::create_dir_all(&dir).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
     crate::acl::restrict_directory_acl(&dir)
         .map_err(|e| Box::new(std::io::Error::other(e)) as Box<dyn std::error::Error>)?;
-    // The activity-log lines below are emitted before the webview has subscribed
-    // (see `state::emit_log`), and this is the record of them if the webview never
-    // comes up at all.
     crate::startup::note(&format!(
         "startup: configuration directory {}",
         dir.display()
     ));
-    #[cfg(windows)]
-    {
-        let _ = dpapi::get_or_create_dpapi_config_key(&dir);
-        spawn_route_repair(app.handle());
-    }
+
     let mut repair_failed = false;
     #[cfg(windows)]
     {
@@ -74,9 +52,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                     consumed = true;
                     emit_log(
                         app.handle(),
-                        "The Windows proxy changed outside Aether while no session was up, so \
-                         the interrupted session's journal was closed without restoring the \
-                         pre-session values"
+                        "The Windows proxy changed outside Aether while no session was up; \
+                         interrupted journal cleared without overwriting it"
                             .into(),
                     );
                 }
@@ -94,15 +71,11 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             match windows_proxy::sweep_orphan() {
                 Ok(Some(true)) => emit_log(
                     app.handle(),
-                    "Restored the Windows proxy from the registry journal: the recovery \
-                     file was missing and the session that set it had ended"
-                        .into(),
+                    "Restored the Windows proxy from the registry journal".into(),
                 ),
                 Ok(Some(false)) => emit_log(
                     app.handle(),
-                    "The Windows proxy changed outside Aether, so the registry journal from an \
-                     interrupted session was closed without restoring it"
-                        .into(),
+                    "The Windows proxy changed outside Aether; registry journal cleared".into(),
                 ),
                 Ok(None) => {}
                 Err(error) => {
@@ -117,11 +90,11 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     }
     if crate::settings::repair_proxy_requested() {
         crate::startup::note(if repair_failed {
-            "--repair-proxy: Windows proxy repair encountered an error (see lines above)"
+            "--repair-proxy: Windows proxy repair encountered an error"
         } else if cfg!(windows) {
-            "--repair-proxy: Windows proxy state restored (see the lines above)"
+            "--repair-proxy: Windows proxy state restored"
         } else {
-            "--repair-proxy: nothing to do; the system proxy integration is Windows-only"
+            "--repair-proxy: nothing to do; system proxy integration is Windows-only"
         });
         std::process::exit(if repair_failed { 1 } else { 0 });
     }
@@ -189,15 +162,6 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-/// The tray's Connect, using the only settings a tray click can reach.
-///
-/// A tray menu item cannot carry the webview's form state, so it reads
-/// `settings.json` — which is up to the frontend's 400 ms debounce behind the form,
-/// and indefinitely behind whenever a save was rejected. `busy` is a frontend
-/// concept too; the shell's own answer is `connect_blocking`'s "already running".
-/// Both disagreements are named in the log *before* the action runs, so a session
-/// started from the tray can be attributed to the settings it really used rather
-/// than to whatever the window happens to be showing.
 fn tray_connect(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -206,9 +170,7 @@ fn tray_connect(app: &AppHandle) {
                 emit_log(
                     &app,
                     format!(
-                        "Tray Connect: starting the engine with the settings saved on disk ({}), \
-                         last written {} — anything not yet saved in the window's form is not \
-                         part of them.",
+                        "Tray Connect: starting core with saved settings ({}), last written {}",
                         describe_settings(&settings),
                         settings_age(&app),
                     ),
@@ -219,39 +181,23 @@ fn tray_connect(app: &AppHandle) {
                 emit_log(
                     &app,
                     format!(
-                        "Tray Connect: settings.json is unusable ({error}), so the built-in \
-                         defaults are being used instead ({}) — open the window and check them \
-                         before trusting this session. They are not written back to settings.json \
-                         while the file is unreadable",
-                        describe_settings(&Settings::default()),
+                        "Tray Connect: settings.json is unusable ({error}); using defaults without overwriting disk",
                     ),
                 );
                 (Settings::default(), PersistSettings::No)
             }
         };
         warn_if_disk_disagrees_with_session(&app, &on_disk, "Tray Connect");
-        // The blocking body, not the `async` command: this is already off the UI
-        // thread and cannot await.
         if let Err(error) = connect_blocking(app.clone(), on_disk, "tray", "settings.json", persist)
         {
-            emit_log(
-                &app,
-                format!(
-                    "Tray Connect did not start a session: {error} — the window's own busy state \
-                     is not consulted for a tray action, so check whether a session is already \
-                     running"
-                ),
-            );
+            emit_log(&app, format!("Tray Connect did not start a session: {error}"));
         }
     });
 }
 
-/// The tray's Disconnect: what it stops is the *running session*, not the form.
 fn tray_disconnect(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        // Cloned out of the lock in one expression: nothing from here on may be
-        // holding it while it calls back into the supervisor.
         let origin = app
             .state::<AppState>()
             .session_origin
@@ -270,9 +216,7 @@ fn tray_disconnect(app: &AppHandle) {
                 emit_log(
                     &app,
                     format!(
-                        "Tray Disconnect: stopping the session started {} ago by {source} from \
-                         {provenance} ({}) — this affects the running engine only, whatever the \
-                         window's form holds",
+                        "Tray Disconnect: stopping session started {} ago by {source} from {provenance} ({})",
                         format_duration(age),
                         describe_settings(&settings),
                     ),
@@ -283,9 +227,7 @@ fn tray_disconnect(app: &AppHandle) {
             }
             None => emit_log(
                 &app,
-                "Tray Disconnect: no session of this process is recorded; running the teardown \
-                 anyway so any leftover Windows proxy or route journal state is put back"
-                    .into(),
+                "Tray Disconnect: clearing any leftover Windows proxy state".into(),
             ),
         }
         if let Err(error) = disconnect_blocking(app.clone()) {
@@ -294,15 +236,11 @@ fn tray_disconnect(app: &AppHandle) {
     });
 }
 
-/// Tray Quit: ask the runtime to exit and let the shared teardown in
-/// [`on_run_event`] do the work, so quitting from the tray and quitting any other
-/// way are one code path rather than two that can drift.
 fn tray_quit(app: &AppHandle) {
     emit_log(app, "Tray Quit: requesting shutdown".into());
     app.exit(0);
 }
 
-/// Say out loud when the settings on disk are not the ones in force.
 fn warn_if_disk_disagrees_with_session(app: &AppHandle, on_disk: &Settings, who: &str) {
     let running = app
         .state::<AppState>()
@@ -318,21 +256,12 @@ fn warn_if_disk_disagrees_with_session(app: &AppHandle, on_disk: &Settings, who:
     emit_log(
         app,
         format!(
-            "{who}: settings.json and the running session disagree on {} — the session is using \
-             ({}) while the file now says ({}). The tray acts on the file.",
-            differences.join(", "),
-            describe_settings(&running),
-            describe_settings(on_disk),
+            "{who}: settings.json and the running session disagree on {}",
+            differences.join(", ")
         ),
     );
 }
 
-/// Hide-to-tray, unless an exit was already asked for.
-///
-/// Closing the window has always meant "keep running in the tray" here, and that is
-/// the documented behaviour; what it used to swallow unconditionally was the close
-/// *after* Quit, which is the difference between a tray app that exits and one that
-/// has to be killed.
 pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         let exiting = window
@@ -341,8 +270,6 @@ pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
             .exiting
             .load(Ordering::SeqCst);
         if exiting {
-            // Not prevented: the window is closing because the app is leaving, and
-            // the teardown runs in `RunEvent::ExitRequested`.
             return;
         }
         let _ = window.hide();
@@ -350,14 +277,6 @@ pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-/// The exit path every driver shares: tray Quit, `AppHandle::exit`, and a close
-/// that was allowed through all land here, and all get the same cleanup.
-///
-/// `prevent_exit` + a worker rather than an inline teardown because the child wait
-/// is up to the 15 s grace window, and parking the event loop that long leaves a
-/// painted, unresponsive window on screen the whole time. The process still cannot
-/// leave before the cleanup has run: the worker's own `exit` re-enters this
-/// handler, where the guard has already been taken.
 pub(crate) fn on_run_event(app: &AppHandle, event: RunEvent) {
     match event {
         RunEvent::ExitRequested { code, api, .. } => {
@@ -378,14 +297,9 @@ pub(crate) fn on_run_event(app: &AppHandle, event: RunEvent) {
                         }
                     ),
                 );
-                crate::startup::note("exit requested: running the teardown");
-                let state = app.state::<AppState>();
-                crate::scan::stop_scan_child(&state.scan_child);
+                crate::startup::note("exit requested: running teardown");
                 if let Err(error) = disconnect_blocking(app.clone()) {
-                    emit_log(
-                        &app,
-                        format!("the exit teardown reported a problem: {error}"),
-                    );
+                    emit_log(&app, format!("exit teardown reported a problem: {error}"));
                     crate::startup::note(&format!("exit teardown reported a problem: {error}"));
                 }
                 crate::startup::note("exit teardown complete");
@@ -393,8 +307,6 @@ pub(crate) fn on_run_event(app: &AppHandle, event: RunEvent) {
             });
         }
         RunEvent::Exit => {
-            // Nothing may outlive the process even if the teardown above could not
-            // run: dropping the job handle here kills whatever is still inside it.
             #[cfg(windows)]
             app.state::<AppState>().job.lock().take();
             #[cfg(not(windows))]
@@ -404,7 +316,6 @@ pub(crate) fn on_run_event(app: &AppHandle, event: RunEvent) {
     }
 }
 
-/// A duration the way a log line should read it.
 fn format_duration(elapsed: std::time::Duration) -> String {
     let secs = elapsed.as_secs();
     if secs < 60 {

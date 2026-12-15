@@ -37,8 +37,8 @@ describe("SettingsTab save feedback", () => {
 
   it("marks the refused input, not the whole form", () => {
     renderTab({ saveError: rejected });
-    const refused = screen.getByRole("spinbutton", { name: /HTTP proxy port/i });
-    const untouched = screen.getByRole("spinbutton", { name: /SOCKS5 proxy port/i });
+    const refused = screen.getByRole("spinbutton", { name: /^HTTP proxy port$/i });
+    const untouched = screen.getByRole("spinbutton", { name: /^SOCKS5 proxy port$/i });
     expect(refused.getAttribute("aria-invalid")).toBe("true");
     expect(untouched.hasAttribute("aria-invalid")).toBe(false);
   });
@@ -85,12 +85,10 @@ describe("SettingsTab save feedback", () => {
     expect(screen.getByText(/Reading configuration profile from disk/)).toBeTruthy();
   });
 
-  it("renders the custom noise matrix only where the profile can be applied", () => {
-    // The select accepted "custom" for WireGuard/Gool on h2 while the matrix hid
-    // itself, so the numbers went to disk unseen.
+  it("renders official CluvexStudio/Aether collapsible configuration sections", () => {
     render(
       <SettingsTab
-        settings={{ ...defaults, protocol: "wireguard", transport: "h2", noize: "custom" }}
+        settings={{ ...defaults, protocol: "wg", noize: "aggressive" }}
         settingsLocked={false}
         settingsLoaded
         saved={false}
@@ -99,7 +97,8 @@ describe("SettingsTab save feedback", () => {
         patchSettings={vi.fn()}
       />,
     );
-    expect(screen.getByText(/CUSTOM NOISE PARAMETERS/i)).toBeTruthy();
-    expect(screen.getByRole("spinbutton", { name: /junk packet count/i })).toBeTruthy();
+    expect(screen.getByText(/Peers, Foreign Exit & NAT64/i)).toBeTruthy();
+    expect(screen.getByText(/Anti-DPI & Obfuscation/i)).toBeTruthy();
+    expect(screen.getByText(/Advanced TLS & Engine Tuning/i)).toBeTruthy();
   });
 });

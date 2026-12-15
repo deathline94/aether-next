@@ -108,7 +108,7 @@ describe('App per-tab error boundaries (T186 parity with the desktop)', () => {
     expect(mocks.mounted.at(-1)?.label).toBe('Connection tab');
     expect(Array.isArray(mocks.mounted.at(-1)?.resetKeys)).toBe(true);
 
-    for (const [tab, label] of [['Scanner', 'Scanner tab'], ['Settings', 'Settings tab'], ['Activity', 'Activity tab']] as const) {
+    for (const [tab, label] of [['Settings', 'Settings tab'], ['Activity', 'Activity tab']] as const) {
       fireEvent.click(screen.getByRole('button', { name: new RegExp(tab) }));
       await screen.findByRole('heading', { name: tab });
       const last = mocks.mounted.at(-1);

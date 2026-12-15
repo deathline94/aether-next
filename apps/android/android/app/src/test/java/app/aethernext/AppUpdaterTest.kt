@@ -94,4 +94,22 @@ class AppUpdaterTest {
             tmp.delete()
         }
     }
+
+    @Test
+    fun coreSemverAndReleaseUrlSanitization() {
+        assertTrue(AppUpdater.semverGt("2.5.1", "2.5.0"))
+        assertFalse(AppUpdater.semverGt("2.5.0", "2.5.0"))
+        assertEquals(
+            "https://github.com/CluvexStudio/Aether/releases/tag/v2.5.1",
+            AppUpdater.sanitizeCoreReleasePage("https://github.com/CluvexStudio/Aether/releases/tag/v2.5.1"),
+        )
+        assertEquals(
+            AppUpdater.CORE_RELEASES_PAGE,
+            AppUpdater.sanitizeCoreReleasePage("https://evil.example.com/CluvexStudio/Aether/releases"),
+        )
+        assertEquals(
+            AppUpdater.CORE_RELEASES_PAGE,
+            AppUpdater.sanitizeCoreReleasePage("http://github.com/CluvexStudio/Aether/releases"),
+        )
+    }
 }

@@ -43,17 +43,17 @@ describe("speed profiles", () => {
     expect(speedProfiles.map((p) => [p.id, p.patch.protocol, p.patch.transport])).toEqual([
       ["masque-h3", "masque", "h3"],
       ["masque-h2", "masque", "h2"],
+      ["wg", "wg", "h3"],
+      ["gool", "gool", "h3"],
       ["mim", "mim", "h3"],
-      ["wireguard", "wireguard", "h2"],
-      ["gool", "gool", "h2"],
     ]);
   });
 
   it("describes itself the way the settings screen reads", () => {
     for (const p of speedProfiles) {
-      expect(p.hint).toMatch(/· noise off · balanced scan · full VPN$/);
+      expect(p.hint).toMatch(/· balanced scan · full VPN$/);
     }
-    expect(speedProfiles.find((p) => p.id === "gool")?.hint).toContain("Gool (WARP-in-WARP)");
+    expect(speedProfiles.find((p) => p.id === "gool")?.hint).toContain("Gool (NAT64)");
     expect(speedProfiles.find((p) => p.id === "masque-h3")?.hint).toContain("MASQUE H3");
     expect(speedProfiles.find((p) => p.id === "mim")?.hint).toContain("MASQUE-in-MASQUE");
   });
@@ -62,7 +62,7 @@ describe("speed profiles", () => {
     for (const p of speedProfiles) {
       expect(p.patch.routingMode).toBe("tun");
       expect(p.patch.peer).toBe("");
-      expect(p.patch.noize).toBe("off");
+      expect(p.patch.noize).toBe(p.id === "masque-h3" || p.id === "masque-h2" ? "firewall" : "balanced");
       expect(p.patch.scanMode).toBe("balanced");
       expect(p.patch.ipVersion).toBe("v4");
     }

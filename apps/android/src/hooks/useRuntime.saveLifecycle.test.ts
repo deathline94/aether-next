@@ -159,9 +159,9 @@ describe("an edit, and the write that follows it", () => {
     await hydrated(result);
 
     act(() => {
-      result.current.patchSettings({ noizeJc: 7 });
-      result.current.patchSettings({ noizeJc: 8 });
-      result.current.patchSettings({ noizeJc: 9 });
+      result.current.patchSettings({ socksPort: 1090 });
+      result.current.patchSettings({ socksPort: 1091 });
+      result.current.patchSettings({ socksPort: 1092 });
     });
     expect(result.current.saved).toBe("dirty");
 
@@ -172,7 +172,7 @@ describe("an edit, and the write that follows it", () => {
     await waitFor(() => expect(result.current.saved).toBe("saved"));
     expect(saveCalls()).toBe(1);
     const call = mocks.invoke.mock.calls.find(([cmd]) => cmd === "save_settings");
-    expect((call?.[1] as { settings: { noizeJc: number } }).settings.noizeJc).toBe(9);
+    expect((call?.[1] as { settings: { socksPort: number } }).settings.socksPort).toBe(1092);
   });
 });
 
@@ -262,7 +262,7 @@ describe("locked settings", () => {
     // The write that used to happen here persisted `defaults` over the user's real
     // profile; the hook must refuse the edit, not queue it.
     act(() => {
-      result.current.patchSettings({ protocol: "wireguard" });
+      result.current.patchSettings({ protocol: "wg" });
     });
     expect(result.current.settings).toEqual(defaults);
     expect(result.current.saved).toBe("idle");
