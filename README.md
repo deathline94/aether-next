@@ -4,7 +4,6 @@
 
 **A free, open-source tunnel client for restricted networks — MASQUE, WireGuard, Gool, Tor and Psiphon in one GUI for Windows and Android.**
 
-«فیلترشکن رایگان و متن‌باز برای ویندوز و اندروید»
 
 Aether Next is a friendly graphical app built around the official [CluvexStudio/Aether](https://github.com/CluvexStudio/Aether) tunnel core. The core does the hard work of getting your traffic through heavily filtered networks; Aether Next gives you buttons, settings screens and live status instead of a command line. You don't need to rent a server, buy a subscription, or paste config files — install it, pick a protocol, connect.
 
