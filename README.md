@@ -7,6 +7,8 @@
 
 Aether Next is a friendly graphical app built around the official [CluvexStudio/Aether](https://github.com/CluvexStudio/Aether) tunnel core. The core does the hard work of getting your traffic through heavily filtered networks; Aether Next gives you buttons, settings screens and live status instead of a command line. You don't need to rent a server, buy a subscription, or paste config files — install it, pick a protocol, connect.
 
+![Aether Next on Windows](Docs/screenshots/desktop.png)
+
 It is **not a fork** of the Aether core. Every release bundles the official upstream binaries, pinned to a tested version and verified against their SHA-256 checksums, so what runs on your device is exactly what CluvexStudio published.
 
 ## Download
@@ -19,6 +21,8 @@ Get the latest version from **[GitHub Releases](https://github.com/deathline94/a
 Every release also ships `SHA256SUMS.txt` so you can verify your download.
 
 The app checks for GUI updates on startup and can download and install them inline. It also checks whether a newer official Aether core exists and shows a notice linking to the upstream release — core binaries are never swapped independently of a tested Aether Next release.
+
+<p align="center"><img src="Docs/screenshots/android.png" width="320" alt="Aether Next on Android"></p>
 
 ## Features
 
