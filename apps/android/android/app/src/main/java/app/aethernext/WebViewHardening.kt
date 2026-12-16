@@ -63,3 +63,27 @@ internal fun isTrustedUiUrl(url: String?, host: String, entryPrefix: String): Bo
     }
     return rawPath.startsWith(entryPrefix)
 }
+
+/**
+ * Only official Aether release URLs on GitHub may open the Android external browser
+ * from WebView navigation requests.
+ */
+internal fun isAllowedExternalReleaseUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val uri = try {
+        java.net.URI(url)
+    } catch (_: Exception) {
+        return false
+    }
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    if (!uri.host.equals("github.com", ignoreCase = true)) return false
+    if (uri.port != -1) return false
+    val rawPath = uri.rawPath ?: return false
+    if (rawPath.split('/').any { it == ".." || it == "." || it.contains("%2e", ignoreCase = true) }) {
+        return false
+    }
+    return rawPath == "/CluvexStudio/Aether" ||
+        rawPath.startsWith("/CluvexStudio/Aether/") ||
+        rawPath == "/deathline94/aether-next" ||
+        rawPath.startsWith("/deathline94/aether-next/")
+}

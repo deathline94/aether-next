@@ -66,4 +66,21 @@ describe("android boot-start setting", () => {
     expect(copy.toLowerCase()).toContain("notification");
     expect(copy).not.toMatch(/auto(?:matically)? (?:start|connect)/i);
   });
+
+  it("renders dark-mode-safe SelectSheet pickers instead of raw selects and includes collapse chevrons", () => {
+    const { container } = render(
+      <SettingsTab
+        settings={{ ...defaults }}
+        settingsLocked={false}
+        settingsLoaded
+        saved
+        admin
+        saveError={null}
+        patchSettings={vi.fn()}
+      />,
+    );
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+    expect(container.querySelectorAll(".select-sheet-trigger").length).toBeGreaterThanOrEqual(11);
+    expect(container.querySelectorAll(".settings-collapse-chevron")).toHaveLength(6);
+  });
 });

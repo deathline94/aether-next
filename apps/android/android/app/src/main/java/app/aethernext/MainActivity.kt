@@ -198,7 +198,14 @@ class MainActivity : AppCompatActivity() {
 
         webView.webViewClient = object : WebViewClientCompat() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                return !isTrustedUiUrl(request.url.toString(), APP_HOST, UI_PATH_PREFIX)
+                val url = request.url.toString()
+                if (isTrustedUiUrl(url, APP_HOST, UI_PATH_PREFIX)) return false
+                if (isAllowedExternalReleaseUrl(url)) {
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                    }
+                }
+                return true
             }
 
             override fun shouldInterceptRequest(

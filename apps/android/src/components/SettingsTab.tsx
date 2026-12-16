@@ -8,7 +8,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useCallback } from "react";
 import {
   CoreSettingsSections,
   CoreUpdateSettingsRow,
@@ -25,6 +25,7 @@ import {
   IP_FAMILY_OPTIONS,
   SCAN_MODE_OPTIONS,
   TRANSPORT_OPTIONS,
+  TUNNEL_PROTOCOLS,
   TUNNEL_PROTOCOL_OPTIONS,
   oneOf,
 } from "@aether/ui/enums";
@@ -73,7 +74,7 @@ function SettingsTabImpl({
   saveError,
   corrupt,
   admin,
-  appVersion = "1.3.24",
+  appVersion = "1.3.25",
   coreVersion = null,
   isDark = false,
   onToggleTheme,
@@ -94,6 +95,34 @@ function SettingsTabImpl({
   const portsCollide = settings.httpProxyEnabled && settings.httpPort === settings.socksPort;
   const dock = saveDockCopy(saveStateOf(saved));
   const rejected = (field: string) => saveError?.field === field;
+  const renderCoreSelect = useCallback(
+    ({
+      id,
+      title,
+      value,
+      disabled,
+      options,
+      onChange,
+    }: {
+      id: string;
+      title: string;
+      value: string;
+      disabled: boolean;
+      options: readonly { value: string; label: string }[];
+      onChange: (next: string) => void;
+    }) => (
+      <SelectSheet
+        id={id}
+        label={title}
+        title={title}
+        value={value}
+        disabled={disabled}
+        options={options}
+        onChange={onChange}
+      />
+    ),
+    [],
+  );
 
   return (
     <div className="settings-view">
@@ -156,16 +185,22 @@ function SettingsTabImpl({
         </div>
 
         <div className="setting-row">
-          <div>
+          <label htmlFor="field-android-protocol" className="port-field-block">
             <strong>Carrier Protocol</strong>
-            <span>Official CluvexStudio/Aether tunnel mode (--protocol / --tor / --psiphon)</span>
-          </div>
-          <Segmented
+            <span className="field-hint">Official CluvexStudio/Aether tunnel mode (--protocol / --tor / --psiphon)</span>
+          </label>
+          <SelectSheet
+            id="field-android-protocol"
             label="Carrier protocol"
+            title="Carrier Protocol"
             disabled={settingsLocked}
             value={settings.protocol}
             options={TUNNEL_PROTOCOL_OPTIONS}
-            onChange={(protocol) => patchSettings({ protocol })}
+            onChange={(protocol) =>
+              patchSettings({
+                protocol: oneOf(protocol, TUNNEL_PROTOCOLS, "masque"),
+              })
+            }
           />
         </div>
 
@@ -190,28 +225,23 @@ function SettingsTabImpl({
             <strong>Endpoint Scan Mode</strong>
             <span className="field-hint">Official gateway discovery depth (--scan)</span>
           </label>
-          <select
+          <SelectSheet
             id="field-android-scan-mode"
+            label="Endpoint scan mode"
+            title="Endpoint Scan Mode"
             disabled={settingsLocked}
-            aria-label="Endpoint scan mode"
-            className="tactical-select"
             value={settings.scanMode}
-            onChange={(e) =>
+            options={SCAN_MODE_OPTIONS}
+            onChange={(scanMode) =>
               patchSettings({
                 scanMode: oneOf(
-                  e.target.value,
+                  scanMode,
                   ["turbo", "balanced", "thorough", "verified", "ironclad"] as const,
                   "balanced",
                 ),
               })
             }
-          >
-            {SCAN_MODE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          />
         </div>
 
         <div className="setting-row">
@@ -377,6 +407,7 @@ function SettingsTabImpl({
         rejected={rejected}
         registerBusy={registerBusy}
         onRegisterIdentities={onRegisterIdentities}
+        renderSelect={renderCoreSelect}
         patchSettings={patchSettings}
       />
 

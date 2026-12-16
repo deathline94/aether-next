@@ -84,7 +84,7 @@ function SettingsTabImpl({
   saved,
   dirty = false,
   saveError,
-  appVersion = "1.3.24",
+  appVersion = "1.3.25",
   coreVersion = null,
   isDark = false,
   onToggleTheme,

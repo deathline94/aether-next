@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import {
   CARRIER_MODE_OPTIONS,
   CORE_LOG_LEVEL_OPTIONS,
@@ -258,6 +258,7 @@ function SelectRow<T extends string>({
   value,
   options,
   disabled,
+  renderSelect,
   onChange,
 }: {
   title: string;
@@ -265,6 +266,14 @@ function SelectRow<T extends string>({
   value: T;
   options: readonly { value: T; label: string }[];
   disabled: boolean;
+  renderSelect?: (props: {
+    id: string;
+    title: string;
+    value: string;
+    disabled: boolean;
+    options: readonly { value: string; label: string }[];
+    onChange: (next: string) => void;
+  }) => ReactNode;
   onChange: (next: T) => void;
 }) {
   const id = useId();
@@ -274,21 +283,68 @@ function SelectRow<T extends string>({
         <strong>{title}</strong>
         <span className="field-hint">{hint}</span>
       </label>
-      <select
-        id={id}
-        aria-label={title}
-        className="tactical-select"
-        disabled={disabled}
-        value={value}
-        onChange={(e) => onChange(e.target.value as T)}
-      >
-        {options.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
-          </option>
-        ))}
-      </select>
+      {renderSelect ? (
+        renderSelect({
+          id,
+          title,
+          value,
+          disabled,
+          options,
+          onChange: (next) => onChange(next as T),
+        })
+      ) : (
+        <select
+          id={id}
+          aria-label={title}
+          className="tactical-select"
+          disabled={disabled}
+          value={value}
+          onChange={(e) => onChange(e.target.value as T)}
+        >
+          {options.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      )}
     </div>
+  );
+}
+
+function CollapseSection({
+  title,
+  hint,
+  children,
+}: {
+  title: string;
+  hint: string;
+  children: ReactNode;
+}) {
+  return (
+    <details className="settings-collapse">
+      <summary className="settings-collapse-summary">
+        <div className="settings-collapse-copy">
+          <span className="settings-collapse-title">{title}</span>
+          <span className="settings-collapse-hint">{hint}</span>
+        </div>
+        <svg
+          className="settings-collapse-chevron"
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </summary>
+      <div className="settings-collapse-body">{children}</div>
+    </details>
   );
 }
 
@@ -328,6 +384,7 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
   rejected,
   registerBusy = false,
   onRegisterIdentities,
+  renderSelect,
   patchSettings,
 }: {
   settings: T;
@@ -335,6 +392,14 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
   rejected: (field: string) => boolean;
   registerBusy?: boolean;
   onRegisterIdentities?: (which: RegisterTarget) => Promise<string | null>;
+  renderSelect?: (props: {
+    id: string;
+    title: string;
+    value: string;
+    disabled: boolean;
+    options: readonly { value: string; label: string }[];
+    onChange: (next: string) => void;
+  }) => ReactNode;
   patchSettings: (patch: Partial<T>) => void;
 }) {
   const [regStatus, setRegStatus] = useState<string | null>(null);
@@ -384,12 +449,10 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
         </section>
       )}
 
-      <details className="settings-collapse">
-        <summary className="settings-collapse-summary">
-          <span>Peers, Foreign Exit &amp; NAT64</span>
-          <span className="settings-collapse-hint">Forced endpoints, multi-hop chains &amp; egress exit</span>
-        </summary>
-        <div className="settings-collapse-body">
+      <CollapseSection
+        title="Peers, Foreign Exit & NAT64"
+        hint="Forced endpoints, multi-hop chains & egress exit"
+      >
           <TextRow
             title="Primary Peer Override"
             hint="Optional ip:port or [ipv6]:port (--peer)"
@@ -500,23 +563,22 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             value={settings.nat64}
             options={NAT64_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(nat64) => patch({ nat64 })}
           />
-        </div>
-      </details>
+      </CollapseSection>
 
-      <details className="settings-collapse">
-        <summary className="settings-collapse-summary">
-          <span>Anti-DPI &amp; Obfuscation</span>
-          <span className="settings-collapse-hint">Noise padding, QUIC openers, HTTP/2 fragmentation &amp; SNI</span>
-        </summary>
-        <div className="settings-collapse-body">
+      <CollapseSection
+        title="Anti-DPI & Obfuscation"
+        hint="Noise padding, QUIC openers, HTTP/2 fragmentation & SNI"
+      >
           <SelectRow
             title="Noise Padding Profile"
             hint={noiseBlocked ? "Not used on current mode/transport" : "Pre-handshake packet obfuscation (--noize)"}
             value={settings.noize}
             options={NOIZE_OPTIONS}
             disabled={settingsLocked || noiseBlocked}
+            renderSelect={renderSelect}
             onChange={(noize) => patch({ noize })}
           />
           <SelectRow
@@ -525,6 +587,7 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             value={settings.opener}
             options={OPENER_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(opener) => patch({ opener })}
           />
           <ToggleRow
@@ -569,21 +632,19 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             disabled={settingsLocked}
             onCommit={(masqueSni) => patch({ masqueSni })}
           />
-        </div>
-      </details>
+      </CollapseSection>
 
-      <details className="settings-collapse">
-        <summary className="settings-collapse-summary">
-          <span>Tor &amp; Psiphon Carriers</span>
-          <span className="settings-collapse-hint">Chain, reverse-carry, bridges, relays &amp; CDN fronting</span>
-        </summary>
-        <div className="settings-collapse-body">
+      <CollapseSection
+        title="Tor & Psiphon Carriers"
+        hint="Chain, reverse-carry, bridges, relays & CDN fronting"
+      >
           <SelectRow
             title="Tor Carrier Mode"
             hint="Off, Inside Tunnel (chain), or Carry Tunnel (reverse) (--tor)"
             value={settings.torMode}
             options={CARRIER_MODE_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(torMode) => patch({ torMode })}
           />
           <div className="setting-row">
@@ -619,6 +680,7 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             value={settings.torBridges}
             options={TOR_BRIDGE_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(torBridges) => patch({ torBridges })}
           />
           <TextRow
@@ -644,6 +706,7 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             value={settings.torRelayPorts}
             options={TOR_RELAY_PORT_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(torRelayPorts) => patch({ torRelayPorts })}
           />
 
@@ -653,6 +716,7 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             value={settings.psiphonMode}
             options={CARRIER_MODE_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(psiphonMode) => patch({ psiphonMode })}
           />
           <div className="setting-row">
@@ -696,6 +760,7 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             value={settings.psiphonTransport}
             options={PSIPHON_TRANSPORT_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(psiphonTransport) => patch({ psiphonTransport })}
           />
           <TextRow
@@ -738,15 +803,12 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             disabled={settingsLocked}
             onCommit={(psiphonServerEntriesPath) => patch({ psiphonServerEntriesPath })}
           />
-        </div>
-      </details>
+      </CollapseSection>
 
-      <details className="settings-collapse">
-        <summary className="settings-collapse-summary">
-          <span>Routing Rules &amp; Upstream Proxy</span>
-          <span className="settings-collapse-hint">Block/direct domain/CIDR split &amp; chained upstream</span>
-        </summary>
-        <div className="settings-collapse-body">
+      <CollapseSection
+        title="Routing Rules & Upstream Proxy"
+        hint="Block/direct domain/CIDR split & chained upstream"
+      >
           <TextRow
             title="Block Rules"
             hint="Domains or CIDRs to reject (written to [block] in routes.txt)"
@@ -780,15 +842,12 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             disabled={settingsLocked}
             onCommit={(upstream) => patch({ upstream })}
           />
-        </div>
-      </details>
+      </CollapseSection>
 
-      <details className="settings-collapse">
-        <summary className="settings-collapse-summary">
-          <span>Zero Trust &amp; WARP API</span>
-          <span className="settings-collapse-hint">Cloudflare Teams enrollment &amp; custom registration endpoints</span>
-        </summary>
-        <div className="settings-collapse-body">
+      <CollapseSection
+        title="Zero Trust & WARP API"
+        hint="Cloudflare Teams enrollment & custom registration endpoints"
+      >
           <TextRow
             title="Cloudflare Team Name"
             hint="Zero Trust organization slug (--team)"
@@ -862,21 +921,19 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             disabled={settingsLocked}
             onCommit={(apiSni) => patch({ apiSni })}
           />
-        </div>
-      </details>
+      </CollapseSection>
 
-      <details className="settings-collapse">
-        <summary className="settings-collapse-summary">
-          <span>Advanced TLS &amp; Engine Tuning</span>
-          <span className="settings-collapse-hint">ECH, custom cipher/extension profile, DNS, timeouts &amp; perf</span>
-        </summary>
-        <div className="settings-collapse-body">
+      <CollapseSection
+        title="Advanced TLS & Engine Tuning"
+        hint="ECH, custom cipher/extension profile, DNS, timeouts & perf"
+      >
           <SelectRow
             title="Performance Profile"
             hint="Memory & concurrency budget for the core (--perf-profile)"
             value={settings.perfProfile}
             options={PERF_PROFILE_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(perfProfile) => patch({ perfProfile })}
           />
           <SelectRow
@@ -885,6 +942,7 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             value={settings.logLevel}
             options={CORE_LOG_LEVEL_OPTIONS}
             disabled={settingsLocked}
+            renderSelect={renderSelect}
             onChange={(logLevel) => patch({ logLevel })}
           />
           <TextRow
@@ -1134,8 +1192,7 @@ export function CoreSettingsSections<T extends CoreConfigurableSettings>({
             disabled={settingsLocked}
             onChange={(noDataCheck) => patch({ noDataCheck })}
           />
-        </div>
-      </details>
+      </CollapseSection>
     </>
   );
 }

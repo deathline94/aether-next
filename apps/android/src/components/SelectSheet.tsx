@@ -25,6 +25,7 @@ export function androidRoutingOptions(currentRoutingMode: string): SelectOption[
 }
 
 interface SelectSheetProps {
+  id?: string;
   label: string;
   title: string;
   value: string;
@@ -38,6 +39,7 @@ interface SelectSheetProps {
  * whose Chromium popup menu ignores dark-mode CSS tokens and renders white.
  */
 export function SelectSheet({
+  id,
   label,
   title,
   value,
@@ -65,6 +67,7 @@ export function SelectSheet({
   return (
     <>
       <button
+        id={id}
         type="button"
         className="tactical-select select-sheet-trigger"
         aria-label={label}
@@ -73,7 +76,7 @@ export function SelectSheet({
         disabled={disabled}
         onClick={() => setOpen(true)}
       >
-        <span>{current?.label ?? value}</span>
+        <span className="select-sheet-value">{current?.label ?? value}</span>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
 

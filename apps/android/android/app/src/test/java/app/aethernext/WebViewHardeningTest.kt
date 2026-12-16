@@ -62,6 +62,17 @@ class WebViewHardeningTest {
         assertFalse(isTrustedUiUrl("https://appassets.androidplatform.net/assets/", APP_HOST, UI_PATH_PREFIX))
     }
 
+    @Test
+    fun externalReleaseUrlsAllowOnlyOfficialRepositories() {
+        assertTrue(isAllowedExternalReleaseUrl("https://github.com/CluvexStudio/Aether/releases/tag/v2.5.0"))
+        assertTrue(isAllowedExternalReleaseUrl("https://github.com/deathline94/aether-next/releases"))
+        assertFalse("http rejected", isAllowedExternalReleaseUrl("http://github.com/CluvexStudio/Aether/releases"))
+        assertFalse("arbitrary repo rejected", isAllowedExternalReleaseUrl("https://github.com/other/repo"))
+        assertFalse("prefix spoof rejected", isAllowedExternalReleaseUrl("https://github.com/CluvexStudio/AetherEvil"))
+        assertFalse("traversal rejected", isAllowedExternalReleaseUrl("https://github.com/CluvexStudio/Aether/../other/repo"))
+        assertFalse("other host rejected", isAllowedExternalReleaseUrl("https://evil.example/CluvexStudio/Aether"))
+    }
+
     private companion object {
         const val APP_HOST = "appassets.androidplatform.net"
         const val UI_PATH_PREFIX = "/assets/www/"
