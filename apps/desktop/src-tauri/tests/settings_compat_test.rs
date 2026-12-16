@@ -26,6 +26,7 @@ fn a_config_from_an_older_release_loads_and_migrates_legacy_tokens() {
     assert_eq!(settings.routing_mode, RoutingMode::SystemProxy);
     assert_eq!(settings.http_port, 18080);
     assert!(settings.launch_at_login);
+    assert!(!settings.connect_on_startup);
 }
 
 #[test]
@@ -125,4 +126,55 @@ fn a_corrupt_settings_file_is_not_replaced_by_a_save() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), corrupt);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_modes_map_http_proxy_to_carrier_http_env_and_connect_on_startup_roundtrips() {
+    let tor_only = Settings {
+        protocol: Protocol::TorOnly,
+        http_proxy_enabled: true,
+        http_port: 2820,
+        ..Settings::default()
+    };
+    let tor_env: HashMap<String, String> =
+        build_engine_env(&tor_only, Path::new("/tmp/aether-cfg"))
+            .into_iter()
+            .collect();
+    assert_eq!(tor_env.get("AETHER_TOR").map(String::as_str), Some("only"));
+    assert_eq!(
+        tor_env.get("AETHER_TOR_HTTP").map(String::as_str),
+        Some("127.0.0.1:2820")
+    );
+
+    let psiphon_only = Settings {
+        protocol: Protocol::PsiphonOnly,
+        http_proxy_enabled: true,
+        http_port: 2821,
+        ..Settings::default()
+    };
+    let ps_env: HashMap<String, String> =
+        build_engine_env(&psiphon_only, Path::new("/tmp/aether-cfg"))
+            .into_iter()
+            .collect();
+    assert_eq!(ps_env.get("AETHER_PSIPHON").map(String::as_str), Some("only"));
+    assert_eq!(
+        ps_env.get("AETHER_PSIPHON_HTTP").map(String::as_str),
+        Some("127.0.0.1:2821")
+    );
+
+    let disabled = Settings {
+        protocol: Protocol::PsiphonOnly,
+        http_proxy_enabled: false,
+        connect_on_startup: true,
+        ..Settings::default()
+    };
+    let disabled_env: HashMap<String, String> =
+        build_engine_env(&disabled, Path::new("/tmp/aether-cfg"))
+            .into_iter()
+            .collect();
+    assert!(!disabled_env.contains_key("AETHER_PSIPHON_HTTP"));
+
+    let json = serde_json::to_string(&disabled).expect("serialize");
+    let decoded: Settings = serde_json::from_str(&json).expect("decode");
+    assert!(decoded.connect_on_startup);
 }

@@ -222,6 +222,9 @@ open class EngineRunner(
         }
         if (settings.torMode != "off" || protoLower == "tor-only") {
             env["AETHER_TOR_DIR"] = File(configDir, "tor").absolutePath
+            if (protoLower == "tor-only" && settings.httpProxyEnabled) {
+                env["AETHER_TOR_HTTP"] = "$bindHost:${settings.httpPort}"
+            }
             when (settings.torBridges.lowercase().trim()) {
                 "force" -> env["AETHER_TOR_BRIDGES"] = "auto"
                 "off" -> env["AETHER_TOR_BRIDGES"] = "off"
@@ -240,6 +243,9 @@ open class EngineRunner(
         }
         if (settings.psiphonMode != "off" || protoLower == "psiphon-only") {
             env["AETHER_PSIPHON_DIR"] = File(configDir, "psiphon").absolutePath
+            if (protoLower == "psiphon-only" && settings.httpProxyEnabled) {
+                env["AETHER_PSIPHON_HTTP"] = "$bindHost:${settings.httpPort}"
+            }
             putNonEmpty("AETHER_PSIPHON_REGION", settings.psiphonRegion)
             env["AETHER_PSIPHON_MODE"] = settings.psiphonTransport.lowercase().trim().ifEmpty { "auto" }
             putNonEmpty("AETHER_PSIPHON_CDN_IPS", settings.psiphonCdnIps)

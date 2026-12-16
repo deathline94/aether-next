@@ -516,10 +516,7 @@ fn the_applied_expectation_is_what_the_writer_writes() {
 
     let want = applied_expectation(1234, Some("10.0.0.5:8080"));
     assert_eq!(want.enabled, 1);
-    assert_eq!(
-        want.server.as_deref(),
-        Some("http=127.0.0.1:1234;https=127.0.0.1:1234")
-    );
+    assert_eq!(want.server.as_deref(), Some("127.0.0.1:1234"));
     let bypass = want.bypass.clone().expect("bypass is always set");
     assert!(bypass.starts_with("localhost;127.*;<local>"), "{bypass}");
     // The bypass entry is a host match, so the port is dropped rather than carried.

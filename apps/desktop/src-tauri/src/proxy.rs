@@ -136,7 +136,7 @@ pub mod windows_proxy {
         }
         ProxySnapshot {
             enabled: 1,
-            server: Some(format!("http=127.0.0.1:{port};https=127.0.0.1:{port}")),
+            server: Some(format!("127.0.0.1:{port}")),
             bypass: Some(bypass),
             // We deleted it on purpose; it must stay deleted while we own the proxy.
             auto_config_url: None,
@@ -1216,5 +1216,96 @@ pub mod windows_proxy {
     pub fn live_holder_pid() -> Option<u32> {
         let mirror = read_mirror()?;
         repair_refusal(Some(&mirror), holder_alive(mirror.creator_pid))
+    }
+
+    pub const STORE_UWP_PACKAGES: &[&str] = &[
+        "Microsoft.WindowsStore_8wekyb3d8bbwe",
+        "Microsoft.StorePurchaseApp_8wekyb3d8bbwe",
+        "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe",
+        "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy",
+        "Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy",
+        "Microsoft.XboxApp_8wekyb3d8bbwe",
+        "Microsoft.GamingApp_8wekyb3d8bbwe",
+    ];
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum StoreLoopbackStatus {
+        AlreadyExempt,
+        Exempted,
+        NeedsAdmin,
+        Unavailable(String),
+    }
+
+    /// Extract lowercased UWP AppContainer package names from `CheckNetIsolation LoopbackExempt -s`.
+    pub fn parse_loopback_exempt_names(stdout: &str) -> std::collections::HashSet<String> {
+        stdout
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                let name = trimmed.strip_prefix("Name:")?.trim();
+                (!name.is_empty()).then(|| name.to_ascii_lowercase())
+            })
+            .collect()
+    }
+
+    /// Ensure Microsoft Store & sibling UWP containers can reach `127.0.0.1` System Proxy.
+    pub fn ensure_store_loopback_exempt() -> StoreLoopbackStatus {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let checknetisolation = match crate::acl::system32("CheckNetIsolation.exe") {
+            Ok(p) => p,
+            Err(e) => return StoreLoopbackStatus::Unavailable(e.to_string()),
+        };
+
+        let mut list_cmd = Command::new(&checknetisolation);
+        list_cmd
+            .args(["LoopbackExempt", "-s"])
+            .creation_flags(CREATE_NO_WINDOW);
+        let Ok(list_out) = list_cmd.output() else {
+            return StoreLoopbackStatus::Unavailable("CheckNetIsolation -s failed to start".into());
+        };
+        if !list_out.status.success() {
+            return StoreLoopbackStatus::Unavailable(format!(
+                "CheckNetIsolation -s exited with {}",
+                list_out.status
+            ));
+        }
+        let exempt = parse_loopback_exempt_names(&String::from_utf8_lossy(&list_out.stdout));
+        if exempt.contains("microsoft.windowsstore_8wekyb3d8bbwe") {
+            return StoreLoopbackStatus::AlreadyExempt;
+        }
+
+        let mut store_added = false;
+        for pkg in STORE_UWP_PACKAGES {
+            let mut add_cmd = Command::new(&checknetisolation);
+            add_cmd
+                .args(["LoopbackExempt", "-a", &format!("-n={pkg}")])
+                .creation_flags(CREATE_NO_WINDOW);
+            if let Ok(out) = add_cmd.output() {
+                if out.status.success() && *pkg == "Microsoft.WindowsStore_8wekyb3d8bbwe" {
+                    store_added = true;
+                }
+            }
+        }
+        if store_added {
+            StoreLoopbackStatus::Exempted
+        } else {
+            StoreLoopbackStatus::NeedsAdmin
+        }
+    }
+
+    #[cfg(test)]
+    mod store_loopback_tests {
+        use super::parse_loopback_exempt_names;
+
+        #[test]
+        fn parses_package_names_from_checknetisolation_output() {
+            let sample = "\r\nList Loopback Exempted AppContainers \r\n\r\n[1] ---\r\n    Name: Microsoft.WindowsStore_8wekyb3d8bbwe\r\n    SID: S-1-15-2-1\r\n\r\n[2] ---\r\n    Name: AppContainer NOT FOUND\r\n";
+            let names = parse_loopback_exempt_names(sample);
+            assert!(names.contains("microsoft.windowsstore_8wekyb3d8bbwe"));
+            assert!(names.contains("appcontainer not found"));
+        }
     }
 }

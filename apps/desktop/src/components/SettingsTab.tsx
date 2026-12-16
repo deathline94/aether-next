@@ -84,7 +84,7 @@ function SettingsTabImpl({
   saved,
   dirty = false,
   saveError,
-  appVersion = "1.3.25",
+  appVersion = "1.3.26",
   coreVersion = null,
   isDark = false,
   onToggleTheme,
@@ -386,6 +386,19 @@ function SettingsTabImpl({
             checked={settings.startMinimized}
             disabled={settingsLocked}
             onChange={(startMinimized) => patchSettings({ startMinimized })}
+          />
+        </div>
+
+        <div className="setting-row">
+          <div>
+            <strong>Connect on Startup</strong>
+            <span>Automatically connect using your saved settings when Aether Next starts</span>
+          </div>
+          <Toggle
+            label="Connect on startup"
+            checked={settings.connectOnStartup}
+            disabled={settingsLocked}
+            onChange={(connectOnStartup) => patchSettings({ connectOnStartup })}
           />
         </div>
 

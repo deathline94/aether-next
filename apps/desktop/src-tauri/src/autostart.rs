@@ -8,7 +8,7 @@ use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
 const VALUE: &str = "Aether Next";
 
-pub fn set(enabled: bool) -> Result<(), CommandError> {
+pub fn set(enabled: bool, start_minimized: bool) -> Result<(), CommandError> {
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(
             "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
@@ -17,11 +17,11 @@ pub fn set(enabled: bool) -> Result<(), CommandError> {
         .map_err(CommandError::from)?;
     if enabled {
         let exe = env::current_exe().map_err(CommandError::from)?;
-        // `--minimized`: the setting's own name promises a start that stays in
-        // the tray, and `setup` only ever consulted settings.json — which the
-        // shell being started *by* this key also has, but a launch-at-logon
-        // with no window is what "Launch at login" has always meant here.
-        let cmd = format!("\"{}\" --minimized", exe.display());
+        let cmd = if start_minimized {
+            format!("\"{}\" --minimized", exe.display())
+        } else {
+            format!("\"{}\"", exe.display())
+        };
         key.set_value(VALUE, &cmd).map_err(CommandError::from)
     } else {
         // A failed delete used to be discarded and `Ok` returned, so the

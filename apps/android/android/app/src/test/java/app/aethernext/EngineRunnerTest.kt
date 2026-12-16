@@ -96,6 +96,26 @@ class EngineRunnerTest {
             assertEquals("1", env["AETHER_GATEWAY"])
             assertEquals("/data/app/lib/arm64", env["AETHER_NATIVE_LIB_DIR"])
             assertEquals("1", env["AETHER_STATS"])
+
+            val torOnlyEnv = runner.engineEnv(
+                settings = Settings(protocol = "tor-only", httpProxyEnabled = true, httpPort = 2820),
+                configDir = "/tmp/cfg",
+                homeDir = "/tmp/home",
+                tmpDir = "/tmp/tmp",
+                nativeLibDir = "",
+            )
+            assertEquals("only", torOnlyEnv["AETHER_TOR"])
+            assertEquals("127.0.0.1:2820", torOnlyEnv["AETHER_TOR_HTTP"])
+
+            val psiphonOnlyEnv = runner.engineEnv(
+                settings = Settings(protocol = "psiphon-only", httpProxyEnabled = true, httpPort = 2821),
+                configDir = "/tmp/cfg",
+                homeDir = "/tmp/home",
+                tmpDir = "/tmp/tmp",
+                nativeLibDir = "",
+            )
+            assertEquals("only", psiphonOnlyEnv["AETHER_PSIPHON"])
+            assertEquals("127.0.0.1:2821", psiphonOnlyEnv["AETHER_PSIPHON_HTTP"])
         } finally {
             tempDir.deleteRecursively()
         }

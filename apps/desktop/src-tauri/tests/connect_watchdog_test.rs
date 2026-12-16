@@ -4,7 +4,7 @@
 extern "C" {}
 
 use aether_desktop_lib::{
-    connect_watchdog_action, watchdog_timeout_for, CarrierMode, Protocol, Settings,
+    connect_watchdog_action, watchdog_timeout_for, CarrierMode, Protocol, ScanMode, Settings,
     WatchdogAction, CARRIER_WATCHDOG_TIMEOUT, CONNECT_WATCHDOG_TIMEOUT,
 };
 use std::time::Duration;
@@ -63,6 +63,7 @@ fn the_connecting_check_does_not_care_about_case() {
 
 #[test]
 fn carrier_modes_extend_the_connect_watchdog_budget() {
+    assert!(CONNECT_WATCHDOG_TIMEOUT >= Duration::from_secs(150));
     assert_eq!(watchdog_timeout_for(&Settings::default()), CONNECT_WATCHDOG_TIMEOUT);
     let tor = Settings {
         tor_mode: CarrierMode::Chain,
@@ -74,4 +75,11 @@ fn carrier_modes_extend_the_connect_watchdog_budget() {
         ..Settings::default()
     };
     assert_eq!(watchdog_timeout_for(&psiphon_only), CARRIER_WATCHDOG_TIMEOUT);
+    for scan_mode in [ScanMode::Thorough, ScanMode::Verified, ScanMode::Ironclad] {
+        let deep = Settings {
+            scan_mode,
+            ..Settings::default()
+        };
+        assert_eq!(watchdog_timeout_for(&deep), CARRIER_WATCHDOG_TIMEOUT);
+    }
 }

@@ -159,6 +159,35 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             }
         })
         .build(app)?;
+
+    if !crate::settings::repair_proxy_requested() {
+        if let Ok(saved) = load_settings_file(app.handle()) {
+            if saved.connect_on_startup {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    emit_log(
+                        &handle,
+                        format!(
+                            "Connect on Startup: starting core with saved settings ({})",
+                            describe_settings(&saved),
+                        ),
+                    );
+                    if let Err(error) = connect_blocking(
+                        handle.clone(),
+                        saved,
+                        "startup",
+                        "settings.json",
+                        PersistSettings::No,
+                    ) {
+                        emit_log(
+                            &handle,
+                            format!("Connect on Startup did not start a session: {error}"),
+                        );
+                    }
+                });
+            }
+        }
+    }
     Ok(())
 }
 

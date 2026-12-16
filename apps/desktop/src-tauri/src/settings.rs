@@ -321,6 +321,7 @@ pub struct Settings {
     // Desktop shell
     pub start_minimized: bool,
     pub launch_at_login: bool,
+    pub connect_on_startup: bool,
     pub engine_path: String,
 }
 
@@ -428,6 +429,7 @@ impl Default for Settings {
 
             start_minimized: false,
             launch_at_login: false,
+            connect_on_startup: false,
             engine_path: String::new(),
         }
     }
@@ -821,6 +823,9 @@ pub fn build_engine_env(settings: &Settings, config_dir: &Path) -> Vec<(String, 
     }
     if settings.tor_mode != CarrierMode::Off || settings.protocol == Protocol::TorOnly {
         push!("AETHER_TOR_DIR", config_dir.join("tor").to_string_lossy().into_owned());
+        if settings.protocol == Protocol::TorOnly && settings.http_proxy_enabled {
+            push!("AETHER_TOR_HTTP", format!("{listen_host}:{}", settings.http_port));
+        }
         match settings.tor_bridges {
             TorBridgeMode::Force => push!("AETHER_TOR_BRIDGES", "auto".into()),
             TorBridgeMode::Off => push!("AETHER_TOR_BRIDGES", "off".into()),
@@ -852,6 +857,12 @@ pub fn build_engine_env(settings: &Settings, config_dir: &Path) -> Vec<(String, 
             "AETHER_PSIPHON_DIR",
             config_dir.join("psiphon").to_string_lossy().into_owned()
         );
+        if settings.protocol == Protocol::PsiphonOnly && settings.http_proxy_enabled {
+            push!(
+                "AETHER_PSIPHON_HTTP",
+                format!("{listen_host}:{}", settings.http_port)
+            );
+        }
         push_nonempty!("AETHER_PSIPHON_REGION", &settings.psiphon_region);
         push!("AETHER_PSIPHON_MODE", settings.psiphon_transport.as_str().into());
         push_nonempty!("AETHER_PSIPHON_CDN_IPS", &settings.psiphon_cdn_ips);
@@ -966,7 +977,7 @@ pub(crate) fn reset_corrupt_settings_blocking(app: AppHandle) -> Result<Settings
     let json = serde_json::to_vec_pretty(&defaults).map_err(CommandError::from)?;
     write_atomic(&path, &json).map_err(CommandError::from)?;
     #[cfg(windows)]
-    autostart::set(defaults.launch_at_login)?;
+    autostart::set(defaults.launch_at_login, defaults.start_minimized)?;
     Ok(defaults)
 }
 
@@ -977,7 +988,7 @@ pub(crate) fn save_settings_blocking(
     validate_settings(&settings)?;
     save_settings_file(&app, &settings)?;
     #[cfg(windows)]
-    autostart::set(settings.launch_at_login)?;
+    autostart::set(settings.launch_at_login, settings.start_minimized)?;
     Ok(())
 }
 

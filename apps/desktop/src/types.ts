@@ -152,6 +152,7 @@ export type Settings = {
   // Desktop shell
   startMinimized: boolean;
   launchAtLogin: boolean;
+  connectOnStartup: boolean;
   enginePath: string;
 };
 
@@ -275,6 +276,7 @@ export const defaults: Settings = {
 
   startMinimized: false,
   launchAtLogin: false,
+  connectOnStartup: false,
   enginePath: "",
 };
 
@@ -541,6 +543,7 @@ export function parseSettings(raw: unknown): { settings: Settings; corrected: st
 
       startMinimized: pickBool("startMinimized", defaults.startMinimized),
       launchAtLogin: pickBool("launchAtLogin", defaults.launchAtLogin),
+      connectOnStartup: pickBool("connectOnStartup", defaults.connectOnStartup),
       enginePath: pickStr("enginePath", defaults.enginePath),
     },
   };

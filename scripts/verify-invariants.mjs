@@ -668,6 +668,8 @@ const NON_ENGINE_SPAWNS = [
 
   ['apps/desktop/src-tauri/src/acl.rs', 'icacls', 'edits the DACL on a path the shell owns; resolved from a full system path, see the search-order note at acl.rs:10'],
 
+  ['apps/desktop/src-tauri/src/proxy.rs', 'checknetisolation', 'checks and adds Windows Store UWP loopback exemptions via System32\\CheckNetIsolation.exe; resolved via acl::system32'],
+
   ['apps/desktop/src-tauri/src/updater.rs', 'powershell', 'Windows PowerShell invoked from System32 to extract and swap a SHA-256 verified portable update archive after process exit'],
 
 ];
@@ -3276,7 +3278,8 @@ const GATES = [
 
         ['components/ErrorBoundary.tsx', 100],
 
-        ['components/SettingsTab.tsx', 72],
+        // Desktop adds Windows-only Connect on Startup (`connectOnStartup`), omitted on Android.
+        ['components/SettingsTab.tsx', 71],
 
         ['components/ui.tsx', 100],
 

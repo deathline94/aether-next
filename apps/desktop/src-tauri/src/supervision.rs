@@ -10,7 +10,7 @@ use crate::error::CommandError;
 use crate::events::handle_engine_line;
 use crate::settings::{
     build_engine_env, config_dir, proxy_recovery_path, save_settings_file, validate_settings,
-    CarrierMode, Protocol, RoutingMode, Settings,
+    CarrierMode, Protocol, RoutingMode, ScanMode, Settings,
 };
 use crate::state::{emit_log, emit_state, AppState, SessionOrigin};
 use std::fs;
@@ -29,7 +29,7 @@ use crate::engine_job;
 #[cfg(windows)]
 use crate::proxy::windows_proxy;
 
-pub const CONNECT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(90);
+pub const CONNECT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(150);
 pub const CARRIER_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(240);
 
 fn terminate_child(child: &mut Child) {
@@ -42,6 +42,10 @@ pub fn watchdog_timeout_for(settings: &Settings) -> Duration {
         || settings.psiphon_mode != CarrierMode::Off
         || matches!(settings.protocol, Protocol::TorOnly | Protocol::PsiphonOnly)
         || !settings.handshake_via.trim().is_empty()
+        || matches!(
+            settings.scan_mode,
+            ScanMode::Thorough | ScanMode::Verified | ScanMode::Ironclad
+        )
     {
         CARRIER_WATCHDOG_TIMEOUT
     } else {
@@ -68,6 +72,32 @@ pub(crate) fn mark_connected(app: &AppHandle, state: &AppState, settings: &Setti
                     *state.proxy_snapshot.lock() = Some(snapshot);
                     *state.proxy_applied.lock() = Some(applied);
                     state.proxy_enabled.store(true, Ordering::SeqCst);
+                    static STORE_LOOPBACK_CHECKED: AtomicBool = AtomicBool::new(false);
+                    if !STORE_LOOPBACK_CHECKED.swap(true, Ordering::SeqCst) {
+                        match windows_proxy::ensure_store_loopback_exempt() {
+                            windows_proxy::StoreLoopbackStatus::AlreadyExempt => {}
+                            windows_proxy::StoreLoopbackStatus::Exempted => {
+                                emit_log(
+                                    app,
+                                    "Enabled Windows Store UWP loopback exemption so Microsoft Store routes through System Proxy."
+                                        .into(),
+                                );
+                            }
+                            windows_proxy::StoreLoopbackStatus::NeedsAdmin => {
+                                emit_log(
+                                    app,
+                                    "Microsoft Store may show a blank screen in System Proxy mode until Windows UWP loopback exemption is enabled: install via Setup or run Aether Next once as Administrator."
+                                        .into(),
+                                );
+                            }
+                            windows_proxy::StoreLoopbackStatus::Unavailable(reason) => {
+                                emit_log(
+                                    app,
+                                    format!("Could not check Windows Store loopback exemption: {reason}"),
+                                );
+                            }
+                        }
+                    }
                 }
                 Err((error, snapshot)) => {
                     if let Some(snapshot) = snapshot {
@@ -495,7 +525,7 @@ pub(crate) fn connect_blocking(
         if persist == PersistSettings::Yes {
             save_settings_file(&app, &settings)?;
             #[cfg(windows)]
-            autostart::set(settings.launch_at_login)?;
+            autostart::set(settings.launch_at_login, settings.start_minimized)?;
         }
 
         let executable = engine_path(&app, &settings)?;

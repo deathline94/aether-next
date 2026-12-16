@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SettingsTab } from "./SettingsTab";
 import { defaults } from "../types";
 
@@ -100,5 +100,26 @@ describe("SettingsTab save feedback", () => {
     expect(screen.getByText(/Peers, Foreign Exit & NAT64/i)).toBeTruthy();
     expect(screen.getByText(/Anti-DPI & Obfuscation/i)).toBeTruthy();
     expect(screen.getByText(/Advanced TLS & Engine Tuning/i)).toBeTruthy();
+  });
+
+  it("exposes all three independent desktop startup switches", () => {
+    const patchSettings = vi.fn();
+    render(
+      <SettingsTab
+        settings={{ ...defaults }}
+        settingsLocked={false}
+        settingsLoaded
+        saved={false}
+        dirty={false}
+        saveError={null}
+        patchSettings={patchSettings}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: /launch at windows sign-in/i })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: /start minimized to tray/i })).toBeTruthy();
+    const connectSwitch = screen.getByRole("switch", { name: /connect on startup/i });
+    expect(connectSwitch.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(connectSwitch);
+    expect(patchSettings).toHaveBeenCalledWith({ connectOnStartup: true });
   });
 });
