@@ -19,6 +19,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const APP_IDENTIFIER: &str = "app.aethernext";
 const FILE_NAME: &str = "aether-startup.log";
 
+#[cfg(windows)]
+pub(crate) fn default_config_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(APP_IDENTIFIER))
+}
+
 /// Lines this process has written, so the noise stays bounded if the shell is
 /// wedged in a loop that reports.
 static LINES: AtomicUsize = AtomicUsize::new(0);

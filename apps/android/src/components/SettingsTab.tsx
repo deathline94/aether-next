@@ -74,7 +74,7 @@ function SettingsTabImpl({
   saveError,
   corrupt,
   admin,
-  appVersion = "1.3.26",
+  appVersion = "1.3.27",
   coreVersion = null,
   isDark = false,
   onToggleTheme,

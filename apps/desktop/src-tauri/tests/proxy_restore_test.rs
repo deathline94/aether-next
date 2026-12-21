@@ -347,6 +347,7 @@ fn the_sweep_only_restores_when_the_file_is_gone_and_the_holder_is_dead() {
     let mirror = JournalMirror {
         creator_pid: 4242,
         written_unix: 1_700_000_000,
+        creator_start_filetime: None,
         snapshot: snap(1, Some("http=127.0.0.1:1234"), None, None),
         applied: None,
     };
@@ -379,6 +380,7 @@ fn the_mirror_survives_being_stored_as_one_registry_string() {
     let mirror = JournalMirror {
         creator_pid: 7,
         written_unix: 99,
+        creator_start_filetime: Some(133_500_000_000_000_000),
         snapshot: snap(
             1,
             Some("http=127.0.0.1:1234;https=127.0.0.1:1234"),
@@ -487,6 +489,7 @@ fn a_repair_run_refuses_a_live_holders_journal() {
     let mirror = JournalMirror {
         creator_pid: 4242,
         written_unix: 1_700_000_000,
+        creator_start_filetime: None,
         snapshot: snap(0, None, None, None),
         applied: Some(snap(1, Some("http=127.0.0.1:1820"), None, None)),
     };
@@ -506,6 +509,139 @@ fn a_repair_run_refuses_a_live_holders_journal() {
         None,
         "no mirror records no holder"
     );
+}
+
+#[test]
+fn a_legacy_mirror_without_creator_start_filetime_still_decodes() {
+    use aether_desktop_lib::windows_proxy::JournalMirror;
+
+    let legacy = r#"{"creator_pid":4242,"written_unix":1700000000,"snapshot":{"enabled":0,"server":null,"bypass":null,"auto_config_url":null},"applied":null}"#;
+    let parsed: JournalMirror = serde_json::from_str(legacy).expect("decode legacy mirror");
+    assert_eq!(parsed.creator_pid, 4242);
+    assert_eq!(parsed.written_unix, 1_700_000_000);
+    assert_eq!(parsed.creator_start_filetime, None);
+}
+
+#[test]
+fn holder_liveness_guards_against_pid_reuse_across_reboots() {
+    use aether_desktop_lib::windows_proxy::{
+        is_holder_alive_for_mirror, HolderProbe, JournalMirror,
+    };
+
+    const EPOCH_DIFF_SECS: u64 = 11_644_473_600;
+    let unix_to_filetime = |unix: u64| (unix + EPOCH_DIFF_SECS) * 10_000_000;
+
+    let written = 1_700_000_000u64;
+    let start_ft = unix_to_filetime(written - 60);
+    let mirror = JournalMirror {
+        creator_pid: 1234,
+        written_unix: written,
+        creator_start_filetime: Some(start_ft),
+        snapshot: snap(0, None, None, None),
+        applied: None,
+    };
+
+    // PID 0 is never a valid holder.
+    let zero_pid = JournalMirror {
+        creator_pid: 0,
+        ..mirror.clone()
+    };
+    assert!(!is_holder_alive_for_mirror(
+        &zero_pid,
+        9999,
+        Some(written - 100),
+        HolderProbe::AccessDenied
+    ));
+
+    // Current process is always considered alive.
+    assert!(is_holder_alive_for_mirror(
+        &mirror,
+        1234,
+        Some(written + 10_000),
+        HolderProbe::NotRunning
+    ));
+
+    // Exact FILETIME match stays alive even if boot_unix shifted (e.g. NTP jump).
+    assert!(is_holder_alive_for_mirror(
+        &mirror,
+        9999,
+        Some(written + 10_000),
+        HolderProbe::Running {
+            start_filetime: Some(start_ft)
+        }
+    ));
+
+    // Different FILETIME means PID was reused (same boot or post-reboot).
+    assert!(!is_holder_alive_for_mirror(
+        &mirror,
+        9999,
+        Some(written - 100),
+        HolderProbe::Running {
+            start_filetime: Some(unix_to_filetime(written + 10))
+        }
+    ));
+
+    // AccessDenied after reboot (written_unix + 2 < boot_unix) is a reused SYSTEM/service PID.
+    assert!(!is_holder_alive_for_mirror(
+        &mirror,
+        9999,
+        Some(written + 100),
+        HolderProbe::AccessDenied
+    ));
+
+    // AccessDenied within the same boot stays conservative for an elevated live Aether.
+    assert!(is_holder_alive_for_mirror(
+        &mirror,
+        9999,
+        Some(written - 100),
+        HolderProbe::AccessDenied
+    ));
+
+    // Legacy mirror without creator_start_filetime.
+    let legacy = JournalMirror {
+        creator_start_filetime: None,
+        ..mirror
+    };
+    assert!(!is_holder_alive_for_mirror(
+        &legacy,
+        9999,
+        Some(written + 100),
+        HolderProbe::Running {
+            start_filetime: Some(start_ft)
+        }
+    ));
+    assert!(!is_holder_alive_for_mirror(
+        &legacy,
+        9999,
+        Some(written - 100),
+        HolderProbe::Running {
+            start_filetime: Some(unix_to_filetime(written + 60))
+        }
+    ));
+    assert!(is_holder_alive_for_mirror(
+        &legacy,
+        9999,
+        Some(written - 100),
+        HolderProbe::Running {
+            start_filetime: Some(start_ft)
+        }
+    ));
+}
+
+#[test]
+fn recover_internal_returns_nothing_when_file_is_absent() {
+    use aether_desktop_lib::windows_proxy::{recover_internal, RecoverOutcome};
+
+    let missing = std::env::temp_dir().join(format!(
+        "test_proxy_recover_missing_{}_{}.json",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    let res = recover_internal(&missing, |_| {
+        panic!("restorer must not run for an absent file");
+    });
+    assert_eq!(res.unwrap(), RecoverOutcome::Nothing);
 }
 
 /// The coherence check compares the registry against *this* value, so it has to be

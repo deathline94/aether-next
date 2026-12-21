@@ -746,6 +746,10 @@ pub mod windows_proxy {
                 return Err((format!("proxy recovery write/commit: {e}"), None));
             }
         }
+        // Register the at-logon repair before mutating WinINet settings so a
+        // sudden power cut cannot persist ProxyEnable=1 without the recovery
+        // journal and logon hook already written and flushed.
+        register_repair_at_logon();
         let result = (|| -> Result<(), CommandError> {
             let server = applied.server.clone().unwrap_or_default();
             let bypass = applied.bypass.clone().unwrap_or_default();
@@ -768,6 +772,7 @@ pub mod windows_proxy {
             clear_mirror();
             return match restore(snapshot.clone()) {
                 Ok(()) => {
+                    clear_repair_at_logon();
                     if let Some(path) = recovery_path {
                         let _ = std::fs::remove_file(path);
                     }
@@ -780,10 +785,6 @@ pub mod windows_proxy {
             };
         }
         refresh();
-        // The proxy is up, so a crash from here on leaves the machine pointed at a
-        // port that only this (now dead) process was serving. The journal covers
-        // the next start of Aether; RunOnce covers a logon when nobody starts it.
-        register_repair_at_logon();
         // The caller keeps the *applied* values so it can tell, later, whether
         // something else changed the proxy underneath it.
         Ok((snapshot, applied))
@@ -874,6 +875,7 @@ pub mod windows_proxy {
         };
 
         verify_readback_values(&snapshot, &actual)?;
+        flush_key(&key);
         // Only now: the mirror is what a later start restores *from*, and clearing
         // it before the values are back would lose the only remaining record.
         clear_mirror();
@@ -956,6 +958,11 @@ pub mod windows_proxy {
     pub struct JournalMirror {
         pub creator_pid: u32,
         pub written_unix: u64,
+        /// Process creation timestamp (Windows FILETIME, 100-ns ticks since 1601)
+        /// of `creator_pid`, used to distinguish the original session from a
+        /// reused PID across restarts or same-boot process turnover.
+        #[serde(default)]
+        pub creator_start_filetime: Option<u64>,
         pub snapshot: ProxySnapshot,
         /// What the writer put in the registry. A restore may only put `snapshot`
         /// back while the live values still equal this; `None` in a mirror from an
@@ -967,6 +974,40 @@ pub mod windows_proxy {
     const JOURNAL_SUBKEY: &str = "Software\\AetherNext";
     const JOURNAL_VALUE: &str = "ProxyJournal";
 
+    fn flush_key(key: &RegKey) {
+        use windows_sys::Win32::System::Registry::{RegFlushKey, HKEY};
+        unsafe {
+            RegFlushKey(key.raw_handle() as HKEY);
+        }
+    }
+
+    fn filetime_to_u64(ft: windows_sys::Win32::Foundation::FILETIME) -> u64 {
+        ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+    }
+
+    fn filetime_to_unix_secs(ft: u64) -> u64 {
+        (ft / 10_000_000).saturating_sub(11_644_473_600)
+    }
+
+    fn process_start_filetime(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+        let mut creation = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut exit = creation;
+        let mut kernel = creation;
+        let mut user = creation;
+        let ok = unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) };
+        (ok != 0).then(|| filetime_to_u64(creation))
+    }
+
+    fn current_process_start_filetime() -> Option<u64> {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        process_start_filetime(unsafe { GetCurrentProcess() })
+    }
+
     fn write_mirror(snapshot: &ProxySnapshot, applied: &ProxySnapshot) {
         let mirror = JournalMirror {
             creator_pid: std::process::id(),
@@ -974,6 +1015,7 @@ pub mod windows_proxy {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
+            creator_start_filetime: current_process_start_filetime(),
             snapshot: snapshot.clone(),
             applied: Some(applied.clone()),
         };
@@ -991,6 +1033,8 @@ pub mod windows_proxy {
             Ok(key) => {
                 if let Err(e) = key.set_value::<String, _>(JOURNAL_VALUE, &json) {
                     eprintln!("[proxy] cannot write the registry journal mirror: {e}");
+                } else {
+                    flush_key(&key);
                 }
             }
             Err(e) => eprintln!("[proxy] cannot open {JOURNAL_SUBKEY} for the journal mirror: {e}"),
@@ -1027,6 +1071,7 @@ pub mod windows_proxy {
         }
     }
 
+    const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
     const RUNONCE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
     const REPAIR_VALUE: &str = "AetherProxyRepair";
 
@@ -1037,12 +1082,12 @@ pub mod windows_proxy {
         format!("\"{}\" --repair-proxy --minimized", exe.display())
     }
 
-    /// Ask Windows to run one repair pass at the next logon.
+    /// Ask Windows to run a self-cleaning repair pass at the next logon.
     ///
-    /// The recovery journal only helps when Aether is started again, which is
-    /// exactly what a user whose browser is broken may never do; the RunOnce entry
-    /// is the repair that needs no second launch. Best effort: a locked-down
-    /// RunOnce key must not fail a connect whose proxy is already up.
+    /// Uses `HKCU\...\Run` rather than `RunOnce` because `RunOnce` may be
+    /// skipped for standard users and is deleted before execution. The entry is
+    /// removed on clean disconnect or once recovery finishes. Best effort: a
+    /// locked-down key must not fail a connect whose proxy is about to go up.
     fn register_repair_at_logon() {
         let command = match std::env::current_exe() {
             Ok(exe) => repair_command(&exe),
@@ -1054,8 +1099,12 @@ pub mod windows_proxy {
             }
         };
         let written = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(RUNONCE_KEY, winreg::enums::KEY_SET_VALUE)
-            .and_then(|key| key.set_value(REPAIR_VALUE, &command));
+            .create_subkey(RUN_KEY)
+            .and_then(|(key, _)| {
+                key.set_value(REPAIR_VALUE, &command)?;
+                flush_key(&key);
+                Ok(())
+            });
         if let Err(error) = written {
             crate::startup::note(&format!(
                 "could not register the at-logon proxy repair ({error}); the recovery journal \
@@ -1065,17 +1114,28 @@ pub mod windows_proxy {
     }
 
     fn clear_repair_at_logon() {
-        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE)
+        {
+            match key.delete_value(REPAIR_VALUE) {
+                Ok(()) => flush_key(&key),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => crate::startup::note(&format!(
+                    "could not remove the at-logon proxy repair from Run: {error}"
+                )),
+            }
+        }
+        // Also clear any legacy RunOnce entry written by older builds.
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey_with_flags(RUNONCE_KEY, winreg::enums::KEY_SET_VALUE)
-        else {
-            return;
-        };
-        match key.delete_value(REPAIR_VALUE) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => crate::startup::note(&format!(
-                "could not remove the at-logon proxy repair: {error}"
-            )),
+        {
+            match key.delete_value(REPAIR_VALUE) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => crate::startup::note(&format!(
+                    "could not remove the legacy at-logon proxy repair from RunOnce: {error}"
+                )),
+            }
         }
     }
 
@@ -1113,30 +1173,100 @@ pub mod windows_proxy {
         RestoreFromMirror,
     }
 
-    /// Is the pid recorded in the mirror still running? Only ever used to decide
-    /// whether to *leave the proxy alone*, so an unknown answer means "alive".
-    fn holder_alive(pid: u32) -> bool {
-        if pid == 0 || pid == std::process::id() {
+    /// Result of inspecting the PID recorded in [`JournalMirror`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum HolderProbe {
+        NotRunning,
+        AccessDenied,
+        Running { start_filetime: Option<u64> },
+    }
+
+    /// Pure decision for whether the process recorded in `mirror` is still alive,
+    /// guarding against PID reuse across reboots and same-boot turnover.
+    pub fn is_holder_alive_for_mirror(
+        mirror: &JournalMirror,
+        current_pid: u32,
+        boot_unix: Option<u64>,
+        probe: HolderProbe,
+    ) -> bool {
+        if mirror.creator_pid == 0 {
+            return false;
+        }
+        if mirror.creator_pid == current_pid {
             return true;
         }
+        let predates_boot = boot_unix
+            .is_some_and(|boot| mirror.written_unix > 0 && mirror.written_unix.saturating_add(2) < boot);
+        match probe {
+            HolderProbe::NotRunning => false,
+            HolderProbe::Running { start_filetime } => {
+                if let Some(expected) = mirror.creator_start_filetime {
+                    return start_filetime == Some(expected);
+                }
+                if predates_boot {
+                    return false;
+                }
+                if let Some(ft) = start_filetime {
+                    if mirror.written_unix > 0
+                        && filetime_to_unix_secs(ft) > mirror.written_unix.saturating_add(5)
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+            HolderProbe::AccessDenied => !predates_boot,
+        }
+    }
+
+    fn current_boot_unix() -> Option<u64> {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        let uptime_secs = unsafe { GetTickCount64() } / 1000;
+        Some(now.saturating_sub(uptime_secs))
+    }
+
+    fn probe_process(pid: u32) -> HolderProbe {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
-        // ` STILL_ACTIVE` is the exit code a running process reports; windows-sys
+        // `STILL_ACTIVE` is the exit code a running process reports; windows-sys
         // does not export the constant, and a magic 259 with no name is unreadable.
         const STILL_ACTIVE: u32 = 259;
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
                 // Access denied means the process exists and is someone else's.
-                return std::io::Error::last_os_error().raw_os_error() == Some(5);
+                return if std::io::Error::last_os_error().raw_os_error() == Some(5) {
+                    HolderProbe::AccessDenied
+                } else {
+                    HolderProbe::NotRunning
+                };
             }
             let mut code = 0u32;
             let ok = GetExitCodeProcess(handle, &mut code);
+            if ok == 0 || code != STILL_ACTIVE {
+                CloseHandle(handle);
+                return HolderProbe::NotRunning;
+            }
+            let start_filetime = process_start_filetime(handle);
             CloseHandle(handle);
-            ok != 0 && code == STILL_ACTIVE
+            HolderProbe::Running { start_filetime }
         }
+    }
+
+    /// Is the session recorded in the mirror still running?
+    fn holder_alive(mirror: &JournalMirror) -> bool {
+        is_holder_alive_for_mirror(
+            mirror,
+            std::process::id(),
+            current_boot_unix(),
+            probe_process(mirror.creator_pid),
+        )
     }
 
     /// Startup orphan sweep: restore from the mirror when the file was lost.
@@ -1148,7 +1278,7 @@ pub mod windows_proxy {
         let Some(mirror) = read_mirror() else {
             return Ok(None);
         };
-        match decide_sweep(Some(&mirror), false, holder_alive(mirror.creator_pid)) {
+        match decide_sweep(Some(&mirror), false, holder_alive(&mirror)) {
             Sweep::RestoreFromMirror => {
                 eprintln!(
                 "[proxy] recovery file missing but HKCU\\{JOURNAL_SUBKEY} still records a change \
@@ -1177,13 +1307,20 @@ pub mod windows_proxy {
         path: &Path,
         restorer: F,
     ) -> Result<RecoverOutcome, CommandError> {
-        if !path.exists() {
-            return Ok(RecoverOutcome::Nothing);
-        }
-        let data = std::fs::read(path).map_err(CommandError::from)?;
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(RecoverOutcome::Nothing);
+            }
+            Err(e) => return Err(CommandError::from(e)),
+        };
         let journal = decode_recovery(&data)?;
         let restored = restorer(journal)?;
-        std::fs::remove_file(path).map_err(CommandError::from)?;
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CommandError::from(e)),
+        }
         Ok(if restored {
             RecoverOutcome::Restored
         } else {
@@ -1201,6 +1338,86 @@ pub mod windows_proxy {
         })
     }
 
+    #[derive(Debug, Default)]
+    pub struct RecoveryReport {
+        pub logs: Vec<String>,
+        pub failed: bool,
+    }
+
+    /// Recover proxy state from `proxy-recovery.json`, falling back to the
+    /// HKCU journal mirror when the file is missing or corrupted after power loss.
+    pub fn recover_interrupted_session(recovery_path: Option<&Path>) -> RecoveryReport {
+        let mut report = RecoveryReport::default();
+        let mut consumed = false;
+        let mut file_error: Option<CommandError> = None;
+        if let Some(path) = recovery_path {
+            match recover(path) {
+                Ok(RecoverOutcome::Restored) => {
+                    consumed = true;
+                    report
+                        .logs
+                        .push("Recovered Windows proxy after interrupted session".into());
+                }
+                Ok(RecoverOutcome::LeftAlone) => {
+                    consumed = true;
+                    report.logs.push(
+                        "The Windows proxy changed outside Aether while no session was up; \
+                         interrupted journal cleared without overwriting it"
+                            .into(),
+                    );
+                }
+                Ok(RecoverOutcome::Nothing) => {}
+                Err(error) => {
+                    file_error = Some(error);
+                }
+            }
+        }
+        if !consumed {
+            match sweep_orphan() {
+                Ok(Some(true)) => {
+                    report
+                        .logs
+                        .push("Restored the Windows proxy from the registry journal".into());
+                    if file_error.is_some() {
+                        if let Some(path) = recovery_path {
+                            let _ = std::fs::remove_file(path);
+                        }
+                        file_error = None;
+                    }
+                }
+                Ok(Some(false)) => {
+                    report.logs.push(
+                        "The Windows proxy changed outside Aether; registry journal cleared".into(),
+                    );
+                    if file_error.is_some() {
+                        if let Some(path) = recovery_path {
+                            let _ = std::fs::remove_file(path);
+                        }
+                        file_error = None;
+                    }
+                }
+                Ok(None) => {
+                    if file_error.is_none() {
+                        clear_repair_at_logon();
+                    }
+                }
+                Err(error) => {
+                    report.failed = true;
+                    report
+                        .logs
+                        .push(format!("Registry-journal proxy restore failed: {error}"));
+                }
+            }
+        }
+        if let Some(error) = file_error {
+            report.failed = true;
+            report
+                .logs
+                .push(format!("Windows proxy recovery failed: {error}"));
+        }
+        report
+    }
+
     /// The holder a `--repair-proxy` run must not disturb, if any.
     ///
     /// That flag is the one entry point that runs beside a live tray instance, so
@@ -1215,7 +1432,7 @@ pub mod windows_proxy {
     /// The pid of a live Aether recorded by the registry journal, if any.
     pub fn live_holder_pid() -> Option<u32> {
         let mirror = read_mirror()?;
-        repair_refusal(Some(&mirror), holder_alive(mirror.creator_pid))
+        repair_refusal(Some(&mirror), holder_alive(&mirror))
     }
 
     pub const STORE_UWP_PACKAGES: &[&str] = &[

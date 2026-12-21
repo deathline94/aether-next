@@ -15,16 +15,6 @@ use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 use crate::proxy::windows_proxy;
 
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(windows)]
-    if crate::settings::repair_proxy_requested() {
-        if let Some(pid) = windows_proxy::live_holder_pid() {
-            crate::startup::note(&format!(
-                "--repair-proxy: Aether (pid {pid}) is running and owns the system proxy; \
-                 leaving the journal and the proxy alone"
-            ));
-            std::process::exit(0);
-        }
-    }
     let dir = config_dir(app.handle())
         .map_err(|e| Box::new(std::io::Error::other(e)) as Box<dyn std::error::Error>)?;
     std::fs::create_dir_all(&dir).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
@@ -35,68 +25,13 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         dir.display()
     ));
 
-    let mut repair_failed = false;
     #[cfg(windows)]
     {
-        let mut consumed = false;
-        if let Ok(path) = crate::settings::proxy_recovery_path(app.handle()) {
-            match windows_proxy::recover(&path) {
-                Ok(windows_proxy::RecoverOutcome::Restored) => {
-                    consumed = true;
-                    emit_log(
-                        app.handle(),
-                        "Recovered Windows proxy after interrupted session".into(),
-                    );
-                }
-                Ok(windows_proxy::RecoverOutcome::LeftAlone) => {
-                    consumed = true;
-                    emit_log(
-                        app.handle(),
-                        "The Windows proxy changed outside Aether while no session was up; \
-                         interrupted journal cleared without overwriting it"
-                            .into(),
-                    );
-                }
-                Ok(windows_proxy::RecoverOutcome::Nothing) => {}
-                Err(error) => {
-                    repair_failed = true;
-                    emit_log(
-                        app.handle(),
-                        format!("Windows proxy recovery failed: {error}"),
-                    );
-                }
-            }
+        let recovery_path = crate::settings::proxy_recovery_path(app.handle()).ok();
+        let report = windows_proxy::recover_interrupted_session(recovery_path.as_deref());
+        for line in report.logs {
+            emit_log(app.handle(), line);
         }
-        if !consumed {
-            match windows_proxy::sweep_orphan() {
-                Ok(Some(true)) => emit_log(
-                    app.handle(),
-                    "Restored the Windows proxy from the registry journal".into(),
-                ),
-                Ok(Some(false)) => emit_log(
-                    app.handle(),
-                    "The Windows proxy changed outside Aether; registry journal cleared".into(),
-                ),
-                Ok(None) => {}
-                Err(error) => {
-                    repair_failed = true;
-                    emit_log(
-                        app.handle(),
-                        format!("Registry-journal proxy restore failed: {error}"),
-                    );
-                }
-            }
-        }
-    }
-    if crate::settings::repair_proxy_requested() {
-        crate::startup::note(if repair_failed {
-            "--repair-proxy: Windows proxy repair encountered an error"
-        } else if cfg!(windows) {
-            "--repair-proxy: Windows proxy state restored"
-        } else {
-            "--repair-proxy: nothing to do; system proxy integration is Windows-only"
-        });
-        std::process::exit(if repair_failed { 1 } else { 0 });
     }
     crate::supervision::watch_child(app.handle().clone());
     let settings = crate::settings::load_settings_or_defaults(app.handle());
@@ -160,32 +95,30 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         })
         .build(app)?;
 
-    if !crate::settings::repair_proxy_requested() {
-        if let Ok(saved) = load_settings_file(app.handle()) {
-            if saved.connect_on_startup {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
+    if let Ok(saved) = load_settings_file(app.handle()) {
+        if saved.connect_on_startup {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                emit_log(
+                    &handle,
+                    format!(
+                        "Connect on Startup: starting core with saved settings ({})",
+                        describe_settings(&saved),
+                    ),
+                );
+                if let Err(error) = connect_blocking(
+                    handle.clone(),
+                    saved,
+                    "startup",
+                    "settings.json",
+                    PersistSettings::No,
+                ) {
                     emit_log(
                         &handle,
-                        format!(
-                            "Connect on Startup: starting core with saved settings ({})",
-                            describe_settings(&saved),
-                        ),
+                        format!("Connect on Startup did not start a session: {error}"),
                     );
-                    if let Err(error) = connect_blocking(
-                        handle.clone(),
-                        saved,
-                        "startup",
-                        "settings.json",
-                        PersistSettings::No,
-                    ) {
-                        emit_log(
-                            &handle,
-                            format!("Connect on Startup did not start a session: {error}"),
-                        );
-                    }
-                });
-            }
+                }
+            });
         }
     }
     Ok(())

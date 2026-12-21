@@ -199,19 +199,49 @@ async fn download_and_install_update(
     .await
 }
 
+fn run_headless_proxy_repair() -> ! {
+    #[cfg(windows)]
+    {
+        if let Some(pid) = proxy::windows_proxy::live_holder_pid() {
+            startup::note(&format!(
+                "--repair-proxy: Aether (pid {pid}) is running and owns the system proxy; \
+                 leaving the journal and the proxy alone"
+            ));
+            std::process::exit(0);
+        }
+        let recovery_path = startup::default_config_dir().map(|dir| dir.join("proxy-recovery.json"));
+        let report = proxy::windows_proxy::recover_interrupted_session(recovery_path.as_deref());
+        for line in &report.logs {
+            startup::note(line);
+        }
+        startup::note(if report.failed {
+            "--repair-proxy: Windows proxy repair encountered an error"
+        } else {
+            "--repair-proxy: Windows proxy state restored"
+        });
+        std::process::exit(if report.failed { 1 } else { 0 });
+    }
+    #[cfg(not(windows))]
+    {
+        startup::note("--repair-proxy: nothing to do; system proxy integration is Windows-only");
+        std::process::exit(0);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let repair_only = settings::repair_proxy_requested();
-    let mut builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
-    if !repair_only {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    if settings::repair_proxy_requested() {
+        run_headless_proxy_repair();
+    }
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
                 let _ = window.unminimize();
             }
         }));
-    }
     let app = builder
         .manage(AppState::default())
         .setup(tray::setup)
