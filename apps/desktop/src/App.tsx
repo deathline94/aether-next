@@ -51,7 +51,7 @@ const navigation: { id: View; label: string; icon: typeof Radio }[] = [
 export function App() {
   const [view, setView] = useState<View>("home");
   const online = useOnline();
-  const { isDark, toggleTheme } = useTheme();
+  const { theme, isDark, setTheme, toggleTheme } = useTheme();
   const { maximized, minimize: winMinimize, toggleMaximize: winMaximize, close: winClose } = useDesktopWindow();
   const {
     logs,
@@ -308,8 +308,8 @@ export function App() {
                 saveError={saveError}
                 appVersion={appVersion}
                 coreVersion={coreVersion}
-                isDark={isDark}
-                onToggleTheme={toggleTheme}
+                theme={theme}
+                onChangeTheme={setTheme}
                 updateInfo={updateInfo}
                 updateProgress={updateProgress}
                 updateChecking={updateChecking}

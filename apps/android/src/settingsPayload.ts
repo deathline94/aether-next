@@ -281,6 +281,7 @@ export function parseSettingsPayload(payload: unknown): SettingsParse {
     routeBlock: text("routeBlock", defaults.routeBlock),
     routeDirect: text("routeDirect", defaults.routeDirect),
     routeSniff: flag("routeSniff", defaults.routeSniff),
+    bypassLan: flag("bypassLan", defaults.bypassLan),
     upstream: text("upstream", defaults.upstream),
 
     team: text("team", defaults.team),

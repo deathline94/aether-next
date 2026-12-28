@@ -99,7 +99,7 @@ pub(crate) fn quarantine_legacy_encrypted_configs(dir: &Path) -> Result<Vec<Stri
 pub fn write_aux_config_files(dir: &Path, settings: &Settings) -> Result<(), CommandError> {
     let block = settings.route_block.trim();
     let direct = settings.route_direct.trim();
-    if !block.is_empty() || !direct.is_empty() {
+    if settings.bypass_lan || !block.is_empty() || !direct.is_empty() {
         let mut content = String::new();
         if !block.is_empty() {
             content.push_str("[block]\n");
@@ -111,17 +111,27 @@ pub fn write_aux_config_files(dir: &Path, settings: &Settings) -> Result<(), Com
                 }
             }
         }
-        if !direct.is_empty() {
+        if settings.bypass_lan || !direct.is_empty() {
             if !content.is_empty() {
                 content.push('\n');
             }
             content.push_str("[direct]\n");
+            if settings.bypass_lan {
+                content.push_str("private\n");
+                content.push_str("local\n");
+            }
             for entry in direct.split([',', '\n', '\r']) {
                 let t = entry.trim();
-                if !t.is_empty() {
-                    content.push_str(t);
-                    content.push('\n');
+                if t.is_empty() {
+                    continue;
                 }
+                if settings.bypass_lan
+                    && (t.eq_ignore_ascii_case("private") || t.eq_ignore_ascii_case("local"))
+                {
+                    continue;
+                }
+                content.push_str(t);
+                content.push('\n');
             }
         }
         write_atomic(&dir.join("routes.txt"), content.as_bytes()).map_err(CommandError::from)?;

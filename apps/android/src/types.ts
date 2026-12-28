@@ -105,6 +105,7 @@ export type Settings = {
   routeBlock: string;
   routeDirect: string;
   routeSniff: boolean;
+  bypassLan: boolean;
   upstream: string;
 
   // Zero Trust & WARP API
@@ -268,6 +269,7 @@ export const defaults: Settings = {
   routeBlock: "",
   routeDirect: "",
   routeSniff: true,
+  bypassLan: true,
   upstream: "",
 
   team: "",

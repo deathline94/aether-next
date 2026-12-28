@@ -204,8 +204,8 @@ class AetherBridge(
     }
 
     internal fun handleSetTheme(args: JSONObject): Any {
-        val isDark = parseThemeArg(args.optString("theme", "light"))
-        activityRef.get()?.applyNativeTheme(isDark)
+        val mode = parseThemeArg(args.optString("theme", "system"))
+        activityRef.get()?.applyNativeTheme(mode)
         return JSONObject.NULL
     }
 
@@ -220,10 +220,11 @@ class AetherBridge(
     companion object {
         private const val TAG = "AetherBridge"
 
-        internal fun parseThemeArg(raw: String): Boolean = when {
-            raw.equals("dark", ignoreCase = true) -> true
-            raw.equals("light", ignoreCase = true) -> false
-            else -> throw SettingRejected("theme", "Unsupported theme '$raw'; expected 'light' or 'dark'.")
+        internal fun parseThemeArg(raw: String): String = when {
+            raw.equals("system", ignoreCase = true) -> "system"
+            raw.equals("dark", ignoreCase = true) -> "dark"
+            raw.equals("light", ignoreCase = true) -> "light"
+            else -> throw SettingRejected("theme", "Unsupported theme '$raw'; expected 'system', 'light', or 'dark'.")
         }
 
         /** How often the web layer may ask for a settled result. */

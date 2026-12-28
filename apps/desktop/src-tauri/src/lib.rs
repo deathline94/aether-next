@@ -21,6 +21,7 @@ mod trust;
 mod updater;
 
 pub use acl::restrict_directory_acl;
+pub use engine::write_aux_config_files;
 pub use error::CommandError;
 pub use events::{
     is_tunnel_ready_line, log_level_for, parse_exit_info, parse_selected_endpoint,

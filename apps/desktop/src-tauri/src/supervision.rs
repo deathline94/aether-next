@@ -66,6 +66,7 @@ pub(crate) fn mark_connected(app: &AppHandle, state: &AppState, settings: &Setti
             match windows_proxy::enable(
                 settings.http_port,
                 endpoint.as_deref(),
+                settings.bypass_lan,
                 recovery_path.as_deref(),
             ) {
                 Ok((snapshot, applied)) => {

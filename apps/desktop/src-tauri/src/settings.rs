@@ -289,6 +289,7 @@ pub struct Settings {
     pub route_block: String,
     pub route_direct: String,
     pub route_sniff: bool,
+    pub bypass_lan: bool,
     pub upstream: String,
 
     // Zero Trust & WARP API
@@ -400,6 +401,7 @@ impl Default for Settings {
             route_block: String::new(),
             route_direct: String::new(),
             route_sniff: true,
+            bypass_lan: true,
             upstream: String::new(),
 
             team: String::new(),
@@ -876,7 +878,10 @@ pub fn build_engine_env(settings: &Settings, config_dir: &Path) -> Vec<(String, 
     }
 
     // Routing rules & Upstream
-    if !settings.route_block.trim().is_empty() || !settings.route_direct.trim().is_empty() {
+    if settings.bypass_lan
+        || !settings.route_block.trim().is_empty()
+        || !settings.route_direct.trim().is_empty()
+    {
         push!(
             "AETHER_ROUTES_FILE",
             config_dir.join("routes.txt").to_string_lossy().into_owned()
@@ -1050,6 +1055,7 @@ pub fn settings_differences(a: &Settings, b: &Settings) -> Vec<&'static str> {
     cmp!("ipVersion", a.ip_version, b.ip_version);
     cmp!("noize", a.noize, b.noize);
     cmp!("routingMode", a.routing_mode, b.routing_mode);
+    cmp!("bypassLan", a.bypass_lan, b.bypass_lan);
     cmp!("socksPort", a.socks_port, b.socks_port);
     cmp!("httpPort", a.http_port, b.http_port);
     cmp!("enginePath", a.engine_path.trim(), b.engine_path.trim());

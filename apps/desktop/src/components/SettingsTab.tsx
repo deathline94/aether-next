@@ -19,6 +19,7 @@ import {
   UpdateSettingsRow,
   type CoreUpdateInfo,
   type RegisterTarget,
+  type ThemeMode,
   type UpdateInfo,
   type UpdateProgress,
 } from "@aether/ui";
@@ -45,6 +46,13 @@ const DESKTOP_ROUTING_OPTIONS = [
   { value: "proxy-only", label: "Proxy Only (Local Listeners)" },
 ] as const;
 
+const THEME_MODES = ["system", "light", "dark"] as const;
+const THEME_OPTIONS = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+] as const;
+
 interface SettingsTabProps {
   settings: Settings;
   settingsLocked: boolean;
@@ -57,8 +65,8 @@ interface SettingsTabProps {
   saveError?: IpcError | null;
   appVersion?: string;
   coreVersion?: string | null;
-  isDark?: boolean;
-  onToggleTheme?: () => void;
+  theme?: ThemeMode;
+  onChangeTheme?: (theme: ThemeMode) => void;
   updateInfo?: UpdateInfo | null;
   updateProgress?: UpdateProgress | null;
   updateChecking?: boolean;
@@ -84,10 +92,10 @@ function SettingsTabImpl({
   saved,
   dirty = false,
   saveError,
-  appVersion = "1.3.27",
+  appVersion = "1.3.28",
   coreVersion = null,
-  isDark = false,
-  onToggleTheme,
+  theme = "system",
+  onChangeTheme,
   updateInfo = null,
   updateProgress = null,
   updateChecking = false,
@@ -272,6 +280,19 @@ function SettingsTabImpl({
 
         <div className="setting-row">
           <div>
+            <strong>Bypass Local Network (LAN)</strong>
+            <span>Allow direct access to routers, printers, NAS, and local devices while connected</span>
+          </div>
+          <Toggle
+            label="Bypass local network (LAN)"
+            checked={settings.bypassLan}
+            disabled={settingsLocked}
+            onChange={(bypassLan) => patchSettings({ bypassLan })}
+          />
+        </div>
+
+        <div className="setting-row">
+          <div>
             <strong>Listener Bind Host</strong>
             <span>Loopback only (127.0.0.1) or all interfaces for LAN sharing (0.0.0.0)</span>
           </div>
@@ -353,13 +374,18 @@ function SettingsTabImpl({
           <Settings2 size={18} className="panel-head-icon" aria-hidden="true" />
         </div>
 
-        {onToggleTheme && (
+        {onChangeTheme && (
           <div className="setting-row">
             <div>
-              <strong>Dark Appearance</strong>
-              <span>Nordic Slate dark surface</span>
+              <strong>Appearance</strong>
+              <span>Follow system theme automatically or force Light or Dark</span>
             </div>
-            <Toggle label="Dark theme" checked={isDark} onChange={onToggleTheme} />
+            <Segmented
+              label="Appearance"
+              value={theme}
+              options={THEME_OPTIONS}
+              onChange={(next) => onChangeTheme(oneOf(next, THEME_MODES, "system"))}
+            />
           </div>
         )}
 

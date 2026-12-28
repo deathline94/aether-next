@@ -122,4 +122,31 @@ describe("SettingsTab save feedback", () => {
     fireEvent.click(connectSwitch);
     expect(patchSettings).toHaveBeenCalledWith({ connectOnStartup: true });
   });
+
+  it("exposes Bypass Local Network (LAN) enabled by default and System/Light/Dark appearance", () => {
+    const patchSettings = vi.fn();
+    const onChangeTheme = vi.fn();
+    render(
+      <SettingsTab
+        settings={{ ...defaults }}
+        settingsLocked={false}
+        settingsLoaded
+        saved={false}
+        dirty={false}
+        saveError={null}
+        theme="system"
+        onChangeTheme={onChangeTheme}
+        patchSettings={patchSettings}
+      />,
+    );
+    const lanSwitch = screen.getByRole("switch", { name: /bypass local network \(lan\)/i });
+    expect(lanSwitch.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(lanSwitch);
+    expect(patchSettings).toHaveBeenCalledWith({ bypassLan: false });
+
+    const appearance = screen.getByRole("radiogroup", { name: /appearance/i });
+    expect(appearance).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: /^Dark$/i }));
+    expect(onChangeTheme).toHaveBeenCalledWith("dark");
+  });
 });

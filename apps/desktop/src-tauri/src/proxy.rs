@@ -121,13 +121,24 @@ pub mod windows_proxy {
         }
     }
 
+    const LAN_BYPASS_ENTRIES: &str = "10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;169.254.*;*.local";
+
     /// The four registry values that say "Aether owns the proxy right now".
     ///
     /// One definition, used by the writer, by the 30 s coherence check and by any
     /// later re-assert. Having the expectation computed in two places is how a
     /// checker ends up validating a string the writer never wrote.
-    pub fn applied_expectation(port: u16, endpoint: Option<&str>) -> ProxySnapshot {
-        let mut bypass = String::from("localhost;127.*;<local>");
+    pub fn applied_expectation(
+        port: u16,
+        endpoint: Option<&str>,
+        bypass_lan: bool,
+    ) -> ProxySnapshot {
+        let mut bypass = String::from("localhost;127.*");
+        if bypass_lan {
+            bypass.push(';');
+            bypass.push_str(LAN_BYPASS_ENTRIES);
+        }
+        bypass.push_str(";<local>");
         if let Some(ep) = endpoint {
             if let Some(host) = super::sanitize_proxy_bypass_host(ep) {
                 bypass.push(';');
@@ -707,6 +718,7 @@ pub mod windows_proxy {
     pub fn enable(
         port: u16,
         endpoint: Option<&str>,
+        bypass_lan: bool,
         recovery_path: Option<&Path>,
     ) -> Result<(ProxySnapshot, ProxySnapshot), (String, Option<ProxySnapshot>)> {
         // Fail closed *before* anything is touched. The mirror, the recovery file
@@ -719,7 +731,7 @@ pub mod windows_proxy {
         }
         let key = key().map_err(|e| (e.to_string(), None))?;
         let snapshot = read_snapshot(&key).map_err(|e| (e.message, None))?;
-        let applied = applied_expectation(port, endpoint);
+        let applied = applied_expectation(port, endpoint, bypass_lan);
         // Registry mirror first: from this moment on, a deleted recovery file is
         // an inconvenience rather than an unrecoverable loss.
         write_mirror(&snapshot, &applied);

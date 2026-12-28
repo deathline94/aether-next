@@ -93,10 +93,10 @@ open class EngineRunner(
         )
     }
 
-    private fun writeAuxFiles(configDir: File, settings: Settings) {
+    internal fun writeAuxFiles(configDir: File, settings: Settings) {
         val block = settings.routeBlock.trim()
         val direct = settings.routeDirect.trim()
-        if (block.isNotEmpty() || direct.isNotEmpty()) {
+        if (settings.bypassLan || block.isNotEmpty() || direct.isNotEmpty()) {
             val sb = StringBuilder()
             if (block.isNotEmpty()) {
                 sb.append("[block]\n")
@@ -104,10 +104,17 @@ open class EngineRunner(
                     sb.append(it).append('\n')
                 }
             }
-            if (direct.isNotEmpty()) {
+            if (settings.bypassLan || direct.isNotEmpty()) {
                 if (sb.isNotEmpty()) sb.append('\n')
                 sb.append("[direct]\n")
+                if (settings.bypassLan) {
+                    sb.append("private\n")
+                    sb.append("local\n")
+                }
                 direct.split(',', '\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+                    if (settings.bypassLan && (it.equals("private", ignoreCase = true) || it.equals("local", ignoreCase = true))) {
+                        return@forEach
+                    }
                     sb.append(it).append('\n')
                 }
             }
@@ -255,7 +262,7 @@ open class EngineRunner(
             putNonEmpty("AETHER_PSIPHON_SERVER_ENTRIES", settings.psiphonServerEntriesPath)
         }
 
-        if (settings.routeBlock.isNotBlank() || settings.routeDirect.isNotBlank()) {
+        if (settings.bypassLan || settings.routeBlock.isNotBlank() || settings.routeDirect.isNotBlank()) {
             env["AETHER_ROUTES_FILE"] = File(configDir, "routes.txt").absolutePath
         }
         if (!settings.routeSniff) env["AETHER_ROUTE_SNIFF"] = "0"

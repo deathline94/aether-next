@@ -85,6 +85,7 @@ data class Settings(
     var routeBlock: String = "",
     var routeDirect: String = "",
     var routeSniff: Boolean = true,
+    var bypassLan: Boolean = true,
     var upstream: String = "",
 
     // Zero Trust & WARP API
@@ -190,6 +191,7 @@ data class Settings(
         put("routeBlock", routeBlock)
         put("routeDirect", routeDirect)
         put("routeSniff", routeSniff)
+        put("bypassLan", bypassLan)
         put("upstream", upstream)
 
         put("team", team)
@@ -335,6 +337,7 @@ data class Settings(
                 routeBlock = o.optString("routeBlock", ""),
                 routeDirect = o.optString("routeDirect", ""),
                 routeSniff = o.optBoolean("routeSniff", true),
+                bypassLan = o.optBoolean("bypassLan", true),
                 upstream = o.optString("upstream", ""),
 
                 team = o.optString("team", ""),

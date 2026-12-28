@@ -108,6 +108,51 @@ class TunConfigTest {
         )
     }
 
+    @Test
+    fun bypassLanExcludesPrivateAndMulticastRangesWhileKeepingPublicAndMapdns() {
+        val routes = TunConfig.routePlan(bypassLan = true)
+        assertFalse("bypass LAN must not install a catch-all v4 route", routes.contains("0.0.0.0" to 0))
+        assertFalse("bypass LAN must not install a catch-all v6 route", routes.contains("::" to 0))
+        assertTrue(routes.contains("198.18.0.0" to 15))
+        assertTrue(routes.contains("2000::" to 3))
+
+        val v4Routes = routes.filter { it.first.contains('.') }
+        fun routed(ip: String): Boolean = v4Routes.any { (base, prefix) -> covers19818(base, prefix, ip) }
+
+        for (lan in listOf(
+            "10.0.0.1",
+            "127.0.0.1",
+            "169.254.1.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.1",
+            "224.0.0.251",
+            "255.255.255.255",
+        )) {
+            assertFalse("LAN/private address must bypass VPN: $lan", routed(lan))
+        }
+
+        for (pub in listOf(
+            "1.1.1.1",
+            "8.8.8.8",
+            "9.255.255.255",
+            "11.0.0.0",
+            "126.255.255.255",
+            "128.0.0.0",
+            "169.253.255.255",
+            "169.255.0.0",
+            "172.15.255.255",
+            "172.32.0.0",
+            "192.167.255.255",
+            "192.169.0.0",
+            "198.18.0.2",
+            "198.19.255.254",
+            "223.255.255.255",
+        )) {
+            assertTrue("public/mapdns address must remain routed: $pub", routed(pub))
+        }
+    }
+
     /** True when [ip] lies inside [base]/[prefix] — both dotted-quad, v4 only. */
     private fun covers19818(base: String, prefix: Int, ip: String): Boolean {
         val b = base.split(".").map { it.toInt() }.fold(0L) { acc, part -> (acc shl 8) or part.toLong() }

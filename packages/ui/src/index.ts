@@ -154,7 +154,7 @@ export function formatUptimeClock(secs: number): string {
 }
 
 export { useOnline } from "./hooks/useOnline";
-export { useTheme, type ThemeMode } from "./hooks/useTheme";
+export { useTheme, type ResolvedTheme, type ThemeMode } from "./hooks/useTheme";
 export {
   applyProtocolScopedPatch,
   clearProtocolProfiles,

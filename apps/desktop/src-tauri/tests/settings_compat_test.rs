@@ -27,6 +27,7 @@ fn a_config_from_an_older_release_loads_and_migrates_legacy_tokens() {
     assert_eq!(settings.http_port, 18080);
     assert!(settings.launch_at_login);
     assert!(!settings.connect_on_startup);
+    assert!(settings.bypass_lan);
 }
 
 #[test]
@@ -177,4 +178,43 @@ fn only_modes_map_http_proxy_to_carrier_http_env_and_connect_on_startup_roundtri
     let json = serde_json::to_string(&disabled).expect("serialize");
     let decoded: Settings = serde_json::from_str(&json).expect("decode");
     assert!(decoded.connect_on_startup);
+}
+
+#[test]
+fn bypass_lan_controls_routes_file_env_and_direct_entries() {
+    let default_settings = Settings::default();
+    assert!(default_settings.bypass_lan);
+    let default_env: HashMap<String, String> =
+        build_engine_env(&default_settings, Path::new("/tmp/aether-cfg"))
+            .into_iter()
+            .collect();
+    assert!(default_env.contains_key("AETHER_ROUTES_FILE"));
+
+    let no_lan = Settings {
+        bypass_lan: false,
+        route_block: String::new(),
+        route_direct: String::new(),
+        ..Settings::default()
+    };
+    let no_lan_env: HashMap<String, String> =
+        build_engine_env(&no_lan, Path::new("/tmp/aether-cfg"))
+            .into_iter()
+            .collect();
+    assert!(!no_lan_env.contains_key("AETHER_ROUTES_FILE"));
+
+    let dir = std::env::temp_dir().join(format!(
+        "aether-routes-lan-test-{}-{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let with_custom = Settings {
+        bypass_lan: true,
+        route_direct: "PRIVATE, local, nas.home".into(),
+        ..Settings::default()
+    };
+    aether_desktop_lib::write_aux_config_files(&dir, &with_custom).unwrap();
+    let content = std::fs::read_to_string(dir.join("routes.txt")).unwrap();
+    assert_eq!(content, "[direct]\nprivate\nlocal\nnas.home\n");
+    let _ = std::fs::remove_dir_all(&dir);
 }

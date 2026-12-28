@@ -176,11 +176,13 @@ class AetherVpnService : VpnService() {
                 worker.execute {
                     try {
                         stopRequested = false
-                        val port = SessionController.getOrNull()?.let { it.getSettings().socksPort } ?: -1
+                        val controller = SessionController.getOrNull()
+                        val port = controller?.let { it.getSettings().socksPort } ?: -1
+                        val bypassLan = controller?.let { it.getSettings().bypassLan } ?: true
                         if (port in 1024..65535) {
                             val gen = vpnGeneration.incrementAndGet()
                             latestStartGen = gen
-                            if (establishTun(port, gen) && ownsTunnel(gen)) {
+                            if (establishTun(port, gen, bypassLan = bypassLan) && ownsTunnel(gen)) {
                                 mainHandler.post { SessionController.getOrNull()?.onVpnEstablished() }
                             } else {
                                 mainHandler.post { stopSelfResult(startId) }
@@ -215,6 +217,7 @@ class AetherVpnService : VpnService() {
         }
         stopRequested = false
         val socksPort = intent.getIntExtra(EXTRA_SOCKS_PORT, -1)
+        val bypassLan = intent.getBooleanExtra(EXTRA_BYPASS_LAN, true)
         val currentGen = vpnGeneration.incrementAndGet()
         latestStartGen = currentGen
         worker.execute {
@@ -224,7 +227,7 @@ class AetherVpnService : VpnService() {
                 }
                 check(socksPort in 1024..65535) { "VPN start missing valid SOCKS port" }
                 check(nativeLoaded) { "hev-socks5-tunnel native library unavailable" }
-                val established = establishTun(socksPort, currentGen)
+                val established = establishTun(socksPort, currentGen, bypassLan = bypassLan)
                 if (established && ownsTunnel(currentGen)) {
                     mainHandler.post {
                         if (ownsTunnel(currentGen)) {
@@ -307,14 +310,14 @@ class AetherVpnService : VpnService() {
      * which single DNS server — lives in [TunConfig] so it can be asserted without
      * a device; this function's only job is to hand it to Android.
      */
-    internal fun configureTunBuilder(): Builder {
+    internal fun configureTunBuilder(bypassLan: Boolean = true): Builder {
         val builder = Builder()
             .setSession(TunConfig.SESSION_NAME)
             .setMtu(TunConfig.MTU)
             .setBlocking(false)
         TunConfig.addressPlan().forEach { (addr, prefix) -> builder.addAddress(addr, prefix) }
         TunConfig.dnsPlan().forEach { builder.addDnsServer(it) }
-        TunConfig.routePlan().forEach { (target, prefix) -> builder.addRoute(target, prefix) }
+        TunConfig.routePlan(bypassLan).forEach { (target, prefix) -> builder.addRoute(target, prefix) }
         // Omit setMetered(false) so Android inherits meteredness from underlying networks.
         return builder
     }
@@ -468,14 +471,19 @@ class AetherVpnService : VpnService() {
      * restart re-entered this function. It is `true` only for a restart of a session
      * the user already started; a fresh `onStartCommand` resets to zero.
      */
-    private fun establishTun(socksPort: Int, gen: Long, inheritAttempts: Boolean = false): Boolean {
+    private fun establishTun(
+        socksPort: Int,
+        gen: Long,
+        inheritAttempts: Boolean = false,
+        bypassLan: Boolean = true,
+    ): Boolean {
         synchronized(lifecycleLock) {
             if (stopRequested || gen != vpnGeneration.get()) return false
             // Idempotent: two onStartCommands can both observe tun == null before this
             // runs on the single worker thread; establishing twice would leak the first fd.
             if (tun != null) return true
 
-            val builder = configureTunBuilder()
+            val builder = configureTunBuilder(bypassLan)
             // T202/T208: loop avoidance runs *inside* TunEstablishment, before
             // establish(), and a failure is thrown rather than swallowed — a tunnel
             // that carries the engine's own traffic is a blackhole, not a fallback.
@@ -500,6 +508,7 @@ class AetherVpnService : VpnService() {
             TProxyStartService(configPath, established.fd)
             hevStarted = true
             tunSocksPort = socksPort
+            tunBypassLan = bypassLan
             // `TProxyGetStats()` is zeroed on every hev entry, so the baseline can only
             // be taken after the start returned — a sample from before it is not a
             // baseline, it is a different session's counters.
@@ -524,6 +533,9 @@ class AetherVpnService : VpnService() {
     /** The SOCKS port the running tunnel forwards to — what a restart re-uses. */
     @Volatile
     private var tunSocksPort = -1
+
+    @Volatile
+    private var tunBypassLan = true
 
     private fun startLivenessWatchdog(inheritAttempts: Boolean = false) {
         cancelLivenessWatchdog()
@@ -674,7 +686,7 @@ class AetherVpnService : VpnService() {
 
         override fun establish(port: Int, gen: Long): Boolean {
             latestStartGen = gen
-            return establishTun(port, gen, inheritAttempts = true)
+            return establishTun(port, gen, inheritAttempts = true, bypassLan = tunBypassLan)
         }
 
         override fun reportEstablished(gen: Long) {
@@ -960,6 +972,7 @@ class AetherVpnService : VpnService() {
         }
         private val mainHandler = Handler(Looper.getMainLooper())
         const val EXTRA_SOCKS_PORT = "socks_port"
+        const val EXTRA_BYPASS_LAN = "bypass_lan"
         const val ACTION_STOP = "app.aethernext.VPN_STOP"
         const val ACTION_DISCONNECT = "app.aethernext.VPN_DISCONNECT"
 

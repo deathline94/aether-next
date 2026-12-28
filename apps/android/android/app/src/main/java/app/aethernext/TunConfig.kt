@@ -46,11 +46,72 @@ internal object TunConfig {
     /** DNS servers advertised to the device. Exactly one, and it is mapdns. */
     fun dnsPlan(): List<String> = listOf(MAPPED_DNS)
 
-    fun routePlan(): List<Pair<String, Int>> = listOf(
-        "0.0.0.0" to 0,
-        "198.18.0.0" to 15,
-        "::" to 0,
-    )
+    fun routePlan(bypassLan: Boolean = false): List<Pair<String, Int>> =
+        if (!bypassLan) {
+            listOf(
+                "0.0.0.0" to 0,
+                "198.18.0.0" to 15,
+                "::" to 0,
+            )
+        } else {
+            // Public IPv4 complement + mapdns + global unicast IPv6 (2000::/3),
+            // leaving RFC1918 LAN, loopback, link-local, ULA, and multicast local
+            // across all supported API levels (29-36).
+            ipv4PublicRoutes() + listOf(
+                "198.18.0.0" to 15,
+                "2000::" to 3,
+            )
+        }
+
+    private fun ipv4PublicRoutes(): List<Pair<String, Int>> {
+        val excluded = listOf(
+            ipv4Range("10.0.0.0", 8),
+            ipv4Range("127.0.0.0", 8),
+            ipv4Range("169.254.0.0", 16),
+            ipv4Range("172.16.0.0", 12),
+            ipv4Range("192.168.0.0", 16),
+            ipv4Range("224.0.0.0", 4),
+            ipv4Range("240.0.0.0", 4),
+        )
+        val out = mutableListOf<Pair<String, Int>>()
+        var cursor = 0L
+        val maxIp = 0xFFFF_FFFFL
+        for ((start, end) in excluded) {
+            if (cursor < start) {
+                appendCidrs(cursor, start - 1L, out)
+            }
+            if (end >= maxIp) {
+                return out
+            }
+            cursor = maxOf(cursor, end + 1L)
+        }
+        if (cursor <= maxIp) {
+            appendCidrs(cursor, maxIp, out)
+        }
+        return out
+    }
+
+    private fun ipv4Range(base: String, prefix: Int): Pair<Long, Long> {
+        val ip = base.split('.').fold(0L) { acc, part -> (acc shl 8) or part.toLong() }
+        val size = 1L shl (32 - prefix)
+        return ip to (ip + size - 1L)
+    }
+
+    private fun appendCidrs(start: Long, end: Long, out: MutableList<Pair<String, Int>>) {
+        var cur = start
+        while (cur <= end) {
+            val maxAlign = if (cur == 0L) 32 else java.lang.Long.numberOfTrailingZeros(cur)
+            val remaining = end - cur + 1L
+            val maxSpan = 63 - java.lang.Long.numberOfLeadingZeros(remaining)
+            val hostBits = minOf(maxAlign, maxSpan)
+            val prefix = 32 - hostBits
+            out += formatIpv4(cur) to prefix
+            cur += 1L shl hostBits
+        }
+    }
+
+    private fun formatIpv4(ip: Long): String =
+        "${(ip ushr 24) and 0xFF}.${(ip ushr 16) and 0xFF}.${(ip ushr 8) and 0xFF}.${ip and 0xFF}"
 
     /**
      * hev-socks5-tunnel YAML.

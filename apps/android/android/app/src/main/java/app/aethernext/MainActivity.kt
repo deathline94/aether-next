@@ -3,6 +3,7 @@ package app.aethernext
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -33,6 +34,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusBarInset: View
     private lateinit var bottomBarInset: View
     private lateinit var session: SessionController
+
+    @Volatile
+    private var themeMode: String = "system"
 
     @Volatile
     private var darkTheme = false
@@ -81,8 +85,11 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        darkTheme = getSharedPreferences("aether_ui_prefs", MODE_PRIVATE)
-            .getString("ui_theme", "light") == "dark"
+        val storedTheme = getSharedPreferences("aether_ui_prefs", MODE_PRIVATE)
+            .getString("ui_theme", "system")
+            ?.lowercase()
+        themeMode = if (storedTheme == "light" || storedTheme == "dark") storedTheme else "system"
+        darkTheme = resolveDark(themeMode)
         pendingConnectAfterVpn = savedInstanceState?.getBoolean(KEY_PENDING_VPN_CONNECT, false) ?: false
         // The uncaught-exception forwarder is installed once, from AetherApp.
         // Chaining it here re-wrapped the default handler on every activity
@@ -151,7 +158,7 @@ class MainActivity : AppCompatActivity() {
                 .build()
         }
         setContentView(contentRoot)
-        applyNativeTheme(darkTheme)
+        applyNativeTheme(themeMode)
         ViewCompat.requestApplyInsets(contentRoot)
 
         // The sink belongs to *this* WebView, so it is registered per owner: the
@@ -329,11 +336,31 @@ class MainActivity : AppCompatActivity() {
         if (::session.isInitialized) session.emitWarn(message)
     }
 
-    fun applyNativeTheme(dark: Boolean) {
+    private fun isSystemNight(config: Configuration = resources.configuration): Boolean =
+        (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun resolveDark(mode: String, config: Configuration = resources.configuration): Boolean =
+        when (mode) {
+            "dark" -> true
+            "light" -> false
+            else -> isSystemNight(config)
+        }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (themeMode == "system" && resolveDark("system", newConfig) != darkTheme) {
+            applyNativeTheme("system")
+        }
+    }
+
+    fun applyNativeTheme(mode: String) {
+        val normalized = if (mode == "light" || mode == "dark") mode else "system"
+        themeMode = normalized
+        val dark = resolveDark(normalized)
         darkTheme = dark
         getSharedPreferences("aether_ui_prefs", MODE_PRIVATE)
             .edit()
-            .putString("ui_theme", if (dark) "dark" else "light")
+            .putString("ui_theme", normalized)
             .apply()
         runOnUiThread {
             if (isDestroyed || isFinishing) return@runOnUiThread
@@ -357,10 +384,10 @@ class MainActivity : AppCompatActivity() {
                 isAppearanceLightStatusBars = !dark
                 isAppearanceLightNavigationBars = !dark
             }
-            val targetMode = if (dark) {
-                AppCompatDelegate.MODE_NIGHT_YES
-            } else {
-                AppCompatDelegate.MODE_NIGHT_NO
+            val targetMode = when (normalized) {
+                "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+                "light" -> AppCompatDelegate.MODE_NIGHT_NO
+                else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
             }
             if (delegate.localNightMode != targetMode) {
                 delegate.localNightMode = targetMode

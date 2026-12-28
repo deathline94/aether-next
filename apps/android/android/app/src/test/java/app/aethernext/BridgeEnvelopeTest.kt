@@ -81,10 +81,12 @@ class BridgeEnvelopeTest {
     }
 
     @Test
-    fun parseThemeArgAcceptsLightOrDarkAndRejectsOthers() {
-        assertTrue(AetherBridge.parseThemeArg("dark"))
-        assertTrue(AetherBridge.parseThemeArg("DARK"))
-        assertFalse(AetherBridge.parseThemeArg("light"))
+    fun parseThemeArgAcceptsSystemLightOrDarkAndRejectsOthers() {
+        assertEquals("system", AetherBridge.parseThemeArg("system"))
+        assertEquals("system", AetherBridge.parseThemeArg("SYSTEM"))
+        assertEquals("dark", AetherBridge.parseThemeArg("dark"))
+        assertEquals("dark", AetherBridge.parseThemeArg("DARK"))
+        assertEquals("light", AetherBridge.parseThemeArg("light"))
         val rejected = assertThrows(SettingRejected::class.java) {
             AetherBridge.parseThemeArg("sepia")
         }

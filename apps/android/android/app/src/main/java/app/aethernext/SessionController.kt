@@ -584,6 +584,7 @@ class SessionController(
         try {
             val vpn = Intent(context, AetherVpnService::class.java).apply {
                 putExtra(AetherVpnService.EXTRA_SOCKS_PORT, port)
+                putExtra(AetherVpnService.EXTRA_BYPASS_LAN, settings.bypassLan)
             }
             context.startForegroundService(vpn)
             Log.i(TAG, "started AetherVpnService socks=$port")

@@ -650,7 +650,7 @@ fn recover_internal_returns_nothing_when_file_is_absent() {
 fn the_applied_expectation_is_what_the_writer_writes() {
     use aether_desktop_lib::windows_proxy::{applied_expectation, ProxySnapshot};
 
-    let want = applied_expectation(1234, Some("10.0.0.5:8080"));
+    let want = applied_expectation(1234, Some("10.0.0.5:8080"), false);
     assert_eq!(want.enabled, 1);
     assert_eq!(want.server.as_deref(), Some("127.0.0.1:1234"));
     let bypass = want.bypass.clone().expect("bypass is always set");
@@ -663,12 +663,42 @@ fn the_applied_expectation_is_what_the_writer_writes() {
     );
 
     // A hostile endpoint string must not be able to inject registry syntax.
-    let nasty = applied_expectation(1234, Some("x;ProxyEnable=0"));
+    let nasty = applied_expectation(1234, Some("x;ProxyEnable=0"), false);
     assert_eq!(
         nasty.bypass.as_deref(),
         Some("localhost;127.*;<local>"),
         "unsanitised endpoint leaked into the bypass list"
     );
+
+    // LAN bypass includes private IPv4 ranges, link-local, *.local, and <local>.
+    let lan = applied_expectation(1234, Some("162.159.198.1:443"), true);
+    let lan_bypass = lan.bypass.as_deref().expect("bypass is always set");
+    for token in [
+        "localhost",
+        "127.*",
+        "10.*",
+        "172.16.*",
+        "172.31.*",
+        "192.168.*",
+        "169.254.*",
+        "*.local",
+        "<local>",
+        "162.159.198.1",
+    ] {
+        assert!(
+            lan_bypass.split(';').any(|part| part == token),
+            "missing LAN bypass token {token} in {lan_bypass}"
+        );
+    }
+    for octet in 16..=31 {
+        let token = format!("172.{octet}.*");
+        assert!(
+            lan_bypass.split(';').any(|part| part == token),
+            "missing RFC1918 token {token} in {lan_bypass}"
+        );
+    }
+    assert!(!bypass.contains("192.168.*"));
+    assert!(!bypass.contains("*.local"));
 
     // And the same value compares equal to itself through the read-back path.
     assert_eq!(

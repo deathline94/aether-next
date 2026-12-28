@@ -1,8 +1,13 @@
 package app.aethernext
 
+import android.content.Context
+import android.content.ContextWrapper
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 /**
  * Settings-to-official-core token translators (`CluvexStudio/Aether` v2.5.0).
@@ -55,5 +60,28 @@ class EngineEnvTranslationTest {
         assertEquals("aggressive", EngineRunner.noizeEnv("max"))
         assertEquals("gfw", EngineRunner.noizeEnv("high"))
         assertEquals("firewall", EngineRunner.noizeEnv("medium"))
+    }
+
+    @Test
+    fun bypassLanWritesPrivateAndLocalDirectRulesAndControlsRoutesEnv() {
+        val tempDir = Files.createTempDirectory("aether-routes-env-test").toFile()
+        try {
+            val fakeContext = object : ContextWrapper(null as Context?) {
+                override fun getFilesDir(): File = tempDir
+            }
+            val runner = EngineRunner(fakeContext, {}, {})
+            val withLan = Settings(bypassLan = true, routeDirect = "PRIVATE, local, nas.home")
+            runner.writeAuxFiles(tempDir, withLan)
+            assertEquals("[direct]\nprivate\nlocal\nnas.home\n", File(tempDir, "routes.txt").readText())
+
+            val envOn = runner.engineEnv(withLan, tempDir.absolutePath, tempDir.absolutePath, tempDir.absolutePath, "")
+            assertTrue(envOn.containsKey("AETHER_ROUTES_FILE"))
+
+            val withoutLan = Settings(bypassLan = false, routeBlock = "", routeDirect = "")
+            val envOff = runner.engineEnv(withoutLan, tempDir.absolutePath, tempDir.absolutePath, tempDir.absolutePath, "")
+            assertFalse(envOff.containsKey("AETHER_ROUTES_FILE"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

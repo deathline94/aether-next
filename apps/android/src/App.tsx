@@ -50,11 +50,11 @@ const navigation: { id: View; label: string; icon: typeof KeyRound }[] = [
 function App() {
   const [view, setView] = useState<View>("home");
   const online = useOnline();
-  const { isDark, toggleTheme } = useTheme();
+  const { theme, isDark, setTheme, toggleTheme } = useTheme();
 
   useEffect(() => {
-    void invoke("set_theme", { theme: isDark ? "dark" : "light" }).catch(() => {});
-  }, [isDark]);
+    void invoke("set_theme", { theme }).catch(() => {});
+  }, [theme]);
 
   const {
     logs,
@@ -277,8 +277,8 @@ function App() {
               admin={admin}
               appVersion={appVersion}
               coreVersion={coreVersion}
-              isDark={isDark}
-              onToggleTheme={toggleTheme}
+              theme={theme}
+              onChangeTheme={setTheme}
               updateInfo={updateInfo}
               updateProgress={updateProgress}
               updateChecking={updateChecking}
